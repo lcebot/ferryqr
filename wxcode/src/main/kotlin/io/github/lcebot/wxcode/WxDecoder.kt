@@ -103,11 +103,10 @@ private val FLAT_CODEWORDS: Set<Int> = listOf(0, (1 shl 18) - 1)
     .filter { Format.distance(it) <= Format.MAX_ERRORS }
     .mapTo(HashSet()) { Format.index(it) }
 
-private class Attempt(val geometry: Int, val method: Threshold, val format: Int)
-
 /**
- * Tries candidate geometries in passes. Each pass screens every candidate on the format ring alone,
- * which costs a sixteenth of a full read, then fully reads the first few that pass.
+ * Tries candidate geometries in passes. Each candidate is screened on the format ring alone, which
+ * costs a sixteenth of a full read, and each one that passes is fully read at once, up to
+ * [MAX_ATTEMPTS] reads per pass, so a code that reads early costs no more than the geometries before it.
  *
  * Random grids almost always land within correction range of some format codeword, so a single
  * copy proves little. Strict screening requires both copies to agree; lenient screening takes the
@@ -128,36 +127,26 @@ private class Search(image: LumaImage, private val radius: Double) {
 
     fun run(bases: List<Homography>, neighbourhood: Neighbourhood, strict: Boolean): WxCode? {
         val step = CENTRE_STEP * radius
-        val geometries = ArrayList<Homography>(bases.size * neighbourhood.offsets.size)
-        for (base in bases) for ((i, j, k) in neighbourhood.offsets) {
-            geometries += base.adjusted(i * step, j * step, 1 + k * SCALE_STEP)
-        }
-
-        val attempts = ArrayList<Attempt>()
-        for ((g, h) in geometries.withIndex()) {
+        var attempts = 0
+        // Adjustment by adjustment, every base taking each one before the next is tried.
+        for ((i, j, k) in neighbourhood.offsets) for (base in bases) {
+            val h = base.adjusted(i * step, j * step, 1 + k * SCALE_STEP)
             sampler.sample(h, FORMAT_RING, 1, ring)
+            // The whole grid is sampled once per geometry, and only for one whose ring passes.
+            var sampled = false
             for (method in Threshold.entries) {
                 binarize(ring, FORMAT_RING, 1, method, ringCells, scratch)
-                val format = screen(ringCells, strict)
-                if (format >= 0) attempts += Attempt(g, method, format)
+                val index = screen(ringCells, strict)
+                if (index < 0) continue
+                if (!sampled) {
+                    sampler.sample(h, 0, RINGS, grid)
+                    sampled = true
+                }
+                binarize(grid, 0, RINGS, method, cells, scratch)
+                val format = Format.ofIndex(index)
+                readPayload(cells, format)?.let { return WxCode(it, format.version, format.level, format.mask, h) }
+                if (++attempts == MAX_ATTEMPTS) return null
             }
-        }
-        if (attempts.isEmpty()) return null
-
-        // Geometries were built base by base, so geometry % adjustments is the adjustment's rank.
-        val adjustments = neighbourhood.offsets.size
-        val ranked = attempts.sortedWith(compareBy<Attempt>({ it.geometry % adjustments }, { it.geometry / adjustments }))
-        var sampled = -1
-        for (attempt in ranked.take(MAX_ATTEMPTS)) {
-            val h = geometries[attempt.geometry]
-            if (sampled != attempt.geometry) {
-                sampler.sample(h, 0, RINGS, grid)
-                sampled = attempt.geometry
-            }
-            binarize(grid, 0, RINGS, attempt.method, cells, scratch)
-            val format = Format.ofIndex(attempt.format)
-            val text = readPayload(cells, format) ?: continue
-            return WxCode(text, format.version, format.level, format.mask, h)
         }
         return null
     }
