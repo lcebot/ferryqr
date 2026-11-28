@@ -193,7 +193,7 @@ private fun FavoriteSettings() {
                     val first = AppSettings.FOLDED_ROWS.first
                     val last = AppSettings.FOLDED_ROWS.last
                     val slider = remember {
-                        SliderState(value = rows.toFloat(), steps = last - first - 1, valueRange = first.toFloat()..last.toFloat())
+                        SliderState(value = rows.toFloat(), steps = last - first - 1, trackRange = first.toFloat()..last.toFloat())
                     }
                     val interactions = remember { MutableInteractionSource() }
                     Slider(
