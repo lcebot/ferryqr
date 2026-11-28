@@ -4,8 +4,10 @@ import android.content.Context
 import android.os.LocaleList
 import android.util.LruCache
 import io.github.lcebot.ferryqr.content.Classifier
+import io.github.lcebot.ferryqr.content.Kind
 import io.github.lcebot.ferryqr.content.Payload
 import io.github.lcebot.ferryqr.content.SensitiveKind
+import io.github.lcebot.ferryqr.content.kindOf
 import io.github.lcebot.ferryqr.content.sensitiveKind
 
 /**
@@ -28,7 +30,7 @@ class ReadContent private constructor(val text: String, val format: String) {
 
     val payload: Payload = Classifier.classify(text, format)
 
-    val kind: Kind = Cards.kindOf(payload)
+    val kind: Kind = kindOf(payload)
 
     /** The kind of sensitive content this is, or null for content that is not. */
     val sensitiveKind: SensitiveKind? get() = payload.sensitiveKind

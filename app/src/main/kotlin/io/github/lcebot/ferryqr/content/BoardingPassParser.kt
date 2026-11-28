@@ -49,7 +49,7 @@ internal object BoardingPassParser {
                 sequence = leg.substring(29, 34).trim(),
             )
             position += LEG
-            val size = leg.substring(35, 37).toIntOrNull(16)
+            val size = leg.substring(35, 37).hexSize()
             if (size == null || raw.length < position + size) {
                 complete = false
                 break
@@ -69,23 +69,25 @@ internal object BoardingPassParser {
     private class Optional(val frequentFlyer: String?, val bagTag: String?)
 
     /**
-     * The optional data of one flight; null when its lengths do not add up. The first flight's data
-     * may begin with a version mark and the items that occur once per pass, among them the bag tag;
-     * every flight's data may then hold the items repeated per flight, among them the frequent flyer
-     * number. Data past those items is each airline's own and is left alone.
+     * The optional data of one flight; null when its lengths do not add up. The first flight's items
+     * begin with a version mark and the items that occur once per pass, among them the bag tag, and
+     * without that mark all of its data is the airline's own. Each flight's data may then hold the
+     * items repeated per flight, among them the frequent flyer number. Data past those items is each
+     * airline's own and is left alone.
      */
     private fun readOptional(data: String, first: Boolean): Optional? {
         var position = 0
         var bagTag: String? = null
-        if (first && data.startsWith('>')) {
-            val uniqueSize = data.slice(2, 4)?.toIntOrNull(16) ?: return null
+        if (first) {
+            if (!data.startsWith('>')) return Optional(null, null)
+            val uniqueSize = data.slice(2, 4)?.hexSize() ?: return null
             val unique = data.slice(4, 4 + uniqueSize) ?: return null
             bagTag = unique.slice(11, 24)?.trim()?.takeIf { tag -> tag.any { it != '0' } }
             position = 4 + uniqueSize
         }
         if (data.length < position + 2) return Optional(null, bagTag)
         // Airline data that does not start with a length is not the repeated items, and is left alone.
-        val repeatedSize = data.slice(position, position + 2)?.toIntOrNull(16) ?: return Optional(null, bagTag)
+        val repeatedSize = data.slice(position, position + 2)?.hexSize() ?: return Optional(null, bagTag)
         val repeated = data.slice(position + 2, position + 2 + repeatedSize) ?: return null
         val airline = repeated.slice(18, 21)?.trim().orEmpty()
         val number = repeated.slice(21, 37)?.trim().orEmpty()
@@ -103,6 +105,13 @@ internal object BoardingPassParser {
             .filter { dayOfYear in 1..Year.of(it).length() }
             .map { LocalDate.ofYearDay(it, dayOfYear) }
             .minByOrNull { abs(ChronoUnit.DAYS.between(scanned, it)) }
+
+    /**
+     * The length this text gives in two hex digits, or null when it is anything else. Kotlin's own
+     * parsing takes a sign as well, and a negative length would run the reading backwards.
+     */
+    private fun String.hexSize(): Int? =
+        if (length == 2 && all { it in '0'..'9' || it in 'A'..'F' || it in 'a'..'f' }) toInt(16) else null
 
     /** [start] to [end] of this text, or null when the text is shorter. */
     private fun String.slice(start: Int, end: Int): String? = if (end <= length && start <= end) substring(start, end) else null

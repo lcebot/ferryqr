@@ -51,6 +51,27 @@ class BoardingPassAndPasskeyTest {
     }
 
     @Test
+    fun marksALaterFlightWhoseOptionalLengthIsNotHex() {
+        val leg = sample.substring(23)
+        // A sign passes Kotlin's own parsing, and -1 would read the data backwards.
+        for (size in listOf("-1", "+0", "G0")) {
+            val pass = BoardingPassParser.parse("M2" + sample.substring(2) + leg.dropLast(2) + size)!!
+            assertEquals(2, pass.legs.size)
+            assertFalse(pass.complete)
+        }
+    }
+
+    @Test
+    fun leavesFirstFlightDataWithoutTheVersionMarkToTheAirline() {
+        // Ten characters of the airline's own, which begin like a hex length of 0x12.
+        val first = sample.dropLast(2) + "0A" + "1234567890"
+        val pass = BoardingPassParser.parse("M2" + first.substring(2) + sample.substring(23))!!
+        assertEquals(2, pass.legs.size)
+        assertTrue(pass.complete)
+        assertNull(pass.frequentFlyer)
+    }
+
+    @Test
     fun datesFlightsInTheYearClosestToTheScan() {
         val midYear = LocalDate.of(2026, 6, 15)
         assertEquals(LocalDate.of(2026, 10, 2), BoardingPassParser.flightDate(275, midYear))

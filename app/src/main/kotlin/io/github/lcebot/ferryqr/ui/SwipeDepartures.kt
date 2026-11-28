@@ -1,63 +1,94 @@
 package io.github.lcebot.ferryqr.ui
 
 import androidx.compose.runtime.Stable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import io.github.lcebot.ferryqr.UndoState
 import kotlin.math.pow
 import kotlin.math.roundToLong
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * The entries swiped away and deleted, by content, from when the swipe acts until the undo session
- * that deleted them lets its deletions go. Undoing names those it brings back, and each takes up its
- * swipe again, whether it is composed again or was still composed as it faded out, and flies back
- * into its place from where it went, in [scope], the list's. One brought back stays until it lands,
- * or else until a later session lets its deletions go, as one brought back out of view never comes
- * into view to fly back.
+ * that deleted them is undone or ends, each in one [Departure] state at a time. Undoing names those
+ * it brings back, and each takes up its swipe again, whether it is composed again or was still
+ * composed as it faded out, and flies back into its place from where it went, in [scope], the
+ * list's. One brought back stays until it lands or a finger catches it, or else until a later
+ * session ends, as one brought back out of view never comes into view to fly back.
  */
 @Stable
 internal class SwipeDepartures(private val scope: CoroutineScope) {
     private val departed = mutableStateMapOf<String, Departure>()
 
-    /** Entries brought back and ready to fly back, with their turns, gathered before any of them starts. */
-    private val ready = ArrayList<Pair<Int, EntrySwipe>>()
+    /** Entries brought back and ready to fly back, gathered before any of them starts. */
+    private val ready = ArrayList<Departure.Returning>()
 
     /**
      * Keeps [swipe], which has swiped the entry with content [key] away to delete it in the undo
-     * session [session], while undoing can bring the entry back.
+     * session [session], while undoing can bring the entry back. Session 0, no session, holds no
+     * deletion to undo, so the swipe is let go at once.
      */
     fun depart(key: String, swipe: EntrySwipe, session: Long) {
-        departed[key] = Departure(swipe, session)
+        if (session != 0L) departed[key] = Departure.Away(swipe, session)
     }
 
     /** Whether the entry with content [key] was swiped away and deleted, and undoing can still bring it back or is bringing it back. */
     fun isDeparted(key: String): Boolean = key in departed
 
     /** The swipe the entry with content [key] flies back with, from when undoing brings it back until it lands. */
-    fun returning(key: String): EntrySwipe? = departed[key]?.takeIf { it.turn != null }?.swipe
+    fun returning(key: String): EntrySwipe? = (departed[key] as? Departure.Returning)?.swipe
 
-    /** Takes the contents of the entries an undo brings back, in the order they were deleted, earliest first. */
-    fun undone(contents: List<String>) {
-        contents.forEachIndexed { turn, content -> departed[content]?.turn = turn }
+    /** Whether [swipe] is the one the entry with content [key] flies back with. */
+    fun isReturning(key: String, swipe: EntrySwipe): Boolean = returning(key) === swipe
+
+    /**
+     * Follows [undo], the view model's undo state, until cancelled. Each state is taken as it is
+     * set when it is set on the main thread, rather than on the next dispatch, so an undo followed
+     * at once by a new deletion is not lost behind it. Where one is missed all the same, the next
+     * session lets go of what the one before left away.
+     */
+    suspend fun follow(undo: Flow<UndoState>) {
+        withContext(Dispatchers.Main.immediate) { undo.collect { take(it) } }
+    }
+
+    private fun take(state: UndoState) {
+        when (state) {
+            // A newer session means no earlier one can be undone any more.
+            is UndoState.Active -> departed.filterValues { it is Departure.Away && it.session < state.id }
+                .keys.forEach { departed.remove(it) }
+            // Each entry of the session undone flies back in the order it was deleted; one the
+            // undo did not bring back, as content scanned again since, is let go.
+            is UndoState.Restored -> departed.filterValues { it is Departure.Away && it.session == state.id }
+                .forEach { (key, away) ->
+                    val turn = state.texts.indexOf(key)
+                    if (turn < 0) departed.remove(key) else departed[key] = Departure.Returning(key, away.swipe, away.session, turn)
+                }
+            // Sessions end in turn, so all that is left of an earlier one is the entries its undo
+            // brought back. Those already on their way are left to land.
+            is UndoState.Ended -> departed.filterValues { it.session <= state.id && (it as? Departure.Returning)?.job == null }
+                .forEach { (key, departure) ->
+                    departed.remove(key)
+                    if (departure is Departure.Returning) ready.remove(departure)
+                }
+        }
     }
 
     /**
-     * The undo session [session] has let its deletions go for good: the entries swiped away in it are
-     * let go, and so are those an earlier undo brought back that have not flown back since. Sessions
-     * end in turn, so all that is left of an earlier one is the entries its undo brought back.
+     * A finger has caught [swipe], of the entry with content [key], on its way back or waiting its
+     * turn: the finger takes it from there, so its return is called off.
      */
-    fun sessionEnded(session: Long) {
-        departed.filterValues { it.session <= session }.keys.forEach { departed.remove(it) }
-    }
-
-    /** [swipe] has brought the entry with content [key] back into its place, or a finger caught it on its way. */
-    fun landed(key: String, swipe: EntrySwipe) {
-        if (departed[key]?.swipe === swipe) departed.remove(key)
+    fun caught(key: String, swipe: EntrySwipe) {
+        val back = departed[key] as? Departure.Returning ?: return
+        if (back.swipe !== swipe) return
+        departed.remove(key)
+        ready.remove(back)
+        back.job?.cancel()
     }
 
     /**
@@ -65,33 +96,48 @@ internal class SwipeDepartures(private val scope: CoroutineScope) {
      * an undo brings back rejoins the list in the same frame, their gaps opening together, so those
      * ready are gathered until the next frame. They then fly back in the order they were deleted,
      * the first at once, so its return overlaps the gaps opening, and each later one a little after
-     * the one before, as [returnDelay] spaces them. An entry already on its way is left to it.
+     * the one before, as [returnDelay] spaces them. An entry already on its way, or waiting for its
+     * turn, is left to it.
      */
     fun returnInTurn(key: String, swipe: EntrySwipe) {
-        if (swipe.returning) return
-        swipe.returning = true
-        ready += (departed[key]?.turn ?: Int.MAX_VALUE) to swipe
+        val back = departed[key] as? Departure.Returning ?: return
+        if (back.swipe !== swipe || back.job != null || back in ready) return
+        ready += back
         if (ready.size > 1) return
         scope.launch {
             withFrameNanos {}
-            val inTurn = ready.sortedBy { (turn, _) -> turn }
+            val inTurn = ready.sortedBy { it.turn }
             ready.clear()
-            inTurn.forEachIndexed { turn, (_, back) ->
-                launch {
-                    delay(returnDelay(turn))
-                    back.comeBack()
+            inTurn.forEachIndexed { turn, returning ->
+                returning.job = scope.launch {
+                    try {
+                        delay(returnDelay(turn))
+                        returning.swipe.comeBack()
+                    } finally {
+                        if (departed[returning.key] === returning) departed.remove(returning.key)
+                    }
                 }
             }
         }
     }
 }
 
-/**
- * An entry swiped away and deleted: its [swipe], the undo [session] that deleted it and, if undone,
- * brought it back, and once undoing brings it back, its [turn] among those brought back with it.
- */
-private class Departure(val swipe: EntrySwipe, val session: Long) {
-    var turn by mutableStateOf<Int?>(null)
+/** An entry swiped away and deleted: its [swipe], and the undo [session] that deleted it. */
+private sealed interface Departure {
+    val swipe: EntrySwipe
+    val session: Long
+
+    /** Out of sight where it flew to, while undoing can bring it back. */
+    class Away(override val swipe: EntrySwipe, override val session: Long) : Departure
+
+    /**
+     * Brought back by undo, the entry with content [key], in its [turn] among those brought back
+     * with it, until it lands. Its [job] waits for its turn and flies it back, once it is composed
+     * to fly back.
+     */
+    class Returning(val key: String, override val swipe: EntrySwipe, override val session: Long, val turn: Int) : Departure {
+        var job: Job? = null
+    }
 }
 
 /**

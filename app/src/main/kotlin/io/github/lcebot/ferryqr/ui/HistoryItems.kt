@@ -9,7 +9,7 @@ import java.time.LocalDate
 internal const val FAVORITES_GROUP = "favorites"
 
 /** The list item holding the favorites' title. */
-internal const val FAVORITES_HEADER_KEY = "header:favorites"
+private const val FAVORITES_HEADER_KEY = "header:favorites"
 
 /** The list item holding the favorites as tiles. */
 internal const val TILES_KEY = "favorites:tiles"
@@ -56,6 +56,10 @@ internal class HistoryItems(private val listState: LazyListState) {
     /** How many times each row has taken a key of its own, for those that have. */
     private val generations = HashMap<String, Int>()
 
+    /** Where the first favorite row is among the items last built, or -1 while they hold none. */
+    var firstFavoriteRow = -1
+        private set
+
     /** The key of the row showing the entry with content [text]. */
     fun rowKey(text: String): Any = keys[text] ?: keyOf(text, generations[text] ?: 0)
 
@@ -101,6 +105,7 @@ internal class HistoryItems(private val listState: LazyListState) {
         }
         keys = nextKeys
         groups = nextGroups
+        firstFavoriteRow = items.indexOfFirst { it is HistoryItem.Row && it.favorite }
         return items
     }
 

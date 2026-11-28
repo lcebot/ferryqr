@@ -2,21 +2,22 @@ package io.github.lcebot.ferryqr.dispatch
 
 import android.content.Context
 import android.graphics.Bitmap
+import io.github.lcebot.ferryqr.generate.CodeDrawings
 import kotlin.coroutines.cancellation.CancellationException
 
 /** What a result card is built for, the same on every screen that shows one. */
 sealed interface CardSource {
     /**
      * [content] that was read, from [origin]; [scannedAt] dates what the content itself leaves
-     * undated. [routed] content is what the scanner read and hands on, which [Dispatcher.autoLaunch]
-     * tries to give its app before the card shows; content shown again, as from history or an image
-     * shared to FerryQR, goes nowhere by itself.
+     * undated. [tried] content was handed to [Dispatcher.autoLaunch] by the scanner before its card
+     * showed, and no app took it, which the card says for content only apps take; content shown
+     * again, as from history or an image shared to FerryQR, was never tried.
      */
     data class Read(
         val content: ReadContent,
         val origin: Origin,
         val scannedAt: Long = System.currentTimeMillis(),
-        val routed: Boolean = false,
+        val tried: Boolean = false,
     ) : CardSource
 
     /** A mini program code located but not read, shown as [crop], from [origin]. */
@@ -38,7 +39,7 @@ object CardFactory {
     fun build(env: FerryEnv, source: CardSource): ResultCard = safely(env.context, source) {
         when (source) {
             is CardSource.LocatedMini -> Cards.miniProgram(env, source.crop, source.origin)
-            is CardSource.Read -> read(env, source, Dispatcher.plan(env, source))
+            is CardSource.Read -> read(env, source, Dispatcher.plan(env, source.content, source.origin))
         }
     }
 
@@ -56,13 +57,13 @@ object CardFactory {
 
     private fun read(env: FerryEnv, source: CardSource.Read, routing: Routing): ResultCard {
         val content = source.content
-        val card = Cards.build(env, content, source.origin, source.scannedAt, routing)
+        val card = Cards.build(env, source, routing)
         return if (source.origin != Origin.HISTORY) {
             card
         } else {
             // The original code is out of sight, so an entry is shown with its code drawn again,
             // to be scanned by another phone or kept as an image.
-            val drawing = if (card.image == null) Cards.codeDrawing(content.text, content.format) else null
+            val drawing = if (card.image == null) CodeDrawings.redraw(content.text, content.format) else null
             val image = card.image ?: drawing?.base
             card.copy(image = image, drawing = drawing, exportable = image != null)
         }

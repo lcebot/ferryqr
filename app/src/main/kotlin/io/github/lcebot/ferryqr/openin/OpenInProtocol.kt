@@ -10,6 +10,9 @@ package io.github.lcebot.ferryqr.openin
  */
 internal object OpenInProtocol {
 
+    /** FerryQR's package, which the receivers require to be the one defining [PERMISSION]. */
+    const val PACKAGE = "io.github.lcebot.ferryqr"
+
     /** Declared by FerryQR with signature protection; the receivers require it of the sender. */
     const val PERMISSION = "io.github.lcebot.ferryqr.permission.OPEN_IN"
 

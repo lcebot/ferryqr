@@ -181,10 +181,11 @@ object OpenInModule {
         // An app that does not take content only has its scanner opened, for the code to be scanned
         // again; an older module there is left alone rather than handed what it may misread.
         if (pkg !in _readyApps.value) return
+        val id = handoffId()
         val app = context.applicationContext
         // Only apps whose result is replaced read it.
         val cameraFeed = AppSettings.of(app).cameraFeed(pkg).value
-        fun send(jpeg: ByteArray?) = handoff(app, pkg) { intent ->
+        fun send(jpeg: ByteArray?) = handoff(app, pkg, id) { intent ->
             intent.putExtra(EXTRA_TEXT, text).putExtra(EXTRA_CAMERA_FEED, cameraFeed)
             if (type != null) intent.putExtra(EXTRA_TYPE, type)
             if (jpeg != null) intent.putExtra(EXTRA_IMAGE, jpeg)
@@ -195,9 +196,16 @@ object OpenInModule {
     /** Like [handoff], for a code that cannot be read: the app's scanner is shown [image] instead. */
     fun handoff(context: Context, pkg: String, image: Bitmap) {
         if (pkg !in _readyApps.value) return
+        val id = handoffId()
         val app = context.applicationContext
-        compressed(image) { jpeg -> handoff(app, pkg) { it.putExtra(EXTRA_IMAGE, jpeg) } }
+        compressed(image) { jpeg -> handoff(app, pkg, id) { it.putExtra(EXTRA_IMAGE, jpeg) } }
     }
+
+    /**
+     * The [EXTRA_ID] of a handoff that begins now, just after its scanner was launched. It is taken
+     * before a picture is compressed, since the app compares it with when its scanner came up.
+     */
+    private fun handoffId() = SystemClock.elapsedRealtimeNanos()
 
     /**
      * Hands [image] to [send] as a JPEG. A handoff starts on the main thread as its app is launched,
@@ -221,10 +229,12 @@ object OpenInModule {
         }
     }
 
-    /** Sends what [content] puts in a handoff to [pkg], again until the app answers or the time is up. */
-    private fun handoff(context: Context, pkg: String, content: (Intent) -> Unit) {
+    /**
+     * Sends what [content] puts in handoff [id] to [pkg], again until the app answers or the time
+     * is up.
+     */
+    private fun handoff(context: Context, pkg: String, id: Long, content: (Intent) -> Unit) {
         val app = context.applicationContext
-        val id = SystemClock.elapsedRealtimeNanos()
         val giveUpAt = SystemClock.uptimeMillis() + HANDOFF_WINDOW_MS
         fun attempt() {
             val intent = Intent(OpenInProtocol.ACTION_HANDOFF).also(content).putExtra(EXTRA_ID, id)

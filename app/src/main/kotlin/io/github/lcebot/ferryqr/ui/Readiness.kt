@@ -1,10 +1,14 @@
 package io.github.lcebot.ferryqr.ui
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -34,13 +38,23 @@ internal fun RefreshAppFactsOnResume(alsoRead: suspend () -> Unit = {}) {
 }
 
 /**
- * The packages of the apps that take content, read so that a screen offering apps draws again once
- * the framework reports the module, which may come after the screen first drew, as when a shortcut
- * opens a page before the scanner ever ran.
+ * What decides which apps a screen offers: [ready], the packages of the apps that take content
+ * through the module, and [epoch], which moves on each time the screen comes back and what is known
+ * of the installed apps is let go, since an app may have been installed or removed meanwhile.
+ * Lists of apps keyed on both are read again whenever either changes.
+ */
+@Immutable
+internal data class AppFacts(val ready: Set<String>, val epoch: Int)
+
+/**
+ * The [AppFacts] for a screen offering apps. The module's apps are read so that the screen draws
+ * again once the framework reports the module, which may come after the screen first drew, as when
+ * a shortcut opens a page before the scanner ever ran.
  */
 @Composable
-internal fun readyApps(): Set<String> {
-    RefreshAppFactsOnResume()
-    val apps by OpenInModule.readyApps.collectAsState()
-    return apps
+internal fun appFacts(): AppFacts {
+    var epoch by remember { mutableIntStateOf(0) }
+    RefreshAppFactsOnResume { epoch++ }
+    val ready by OpenInModule.readyApps.collectAsState()
+    return AppFacts(ready, epoch)
 }

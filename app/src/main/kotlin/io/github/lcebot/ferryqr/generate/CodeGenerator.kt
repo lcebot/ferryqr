@@ -148,7 +148,7 @@ object CodeGenerator {
         val hints = buildMap<EncodeHintType, Any> {
             put(EncodeHintType.MARGIN, 0)
             // Plain Latin-1 text stays without an ECI header, which older readers handle best.
-            if (!Charsets.ISO_8859_1.newEncoder().canEncode(text)) {
+            if (!CodeRules.latin1(text)) {
                 put(EncodeHintType.CHARACTER_SET, "UTF-8")
                 // Only the compact encoder of Data Matrix reads the character set, which it writes as
                 // an ECI; the other refuses anything beyond Latin-1.

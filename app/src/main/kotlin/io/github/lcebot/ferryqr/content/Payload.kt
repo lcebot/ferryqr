@@ -86,7 +86,9 @@ val Payload.sensitiveKind: SensitiveKind?
         is EsimPayload -> SensitiveKind.ESIM
         is FidoPayload -> SensitiveKind.PASSKEY
         is OtpPayload -> SensitiveKind.OTP
-        is WebPayload, is SchemePayload, is DppPayload, is ContactPayload, is EventPayload, is TextPayload,
+        // An authenticator's export, and a key link too malformed to read, still hold their secrets.
+        is SchemePayload -> SensitiveKind.OTP.takeIf { scheme == "otpauth" || scheme == "otpauth-migration" }
+        is WebPayload, is DppPayload, is ContactPayload, is EventPayload, is TextPayload,
         is MiniProgramPayload -> null
     }
 

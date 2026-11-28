@@ -24,8 +24,22 @@ sealed interface CodeProblem {
     data object Rules : CodeProblem
 }
 
-/** Beyond this many UTF-8 bytes no format can hold the text, so encoding is not attempted. */
-private const val MAX_BYTES = 3200
+/**
+ * The most digits, and the most of QR's alphanumeric characters, any format holds: a QR code at
+ * level L, which [CodeGenerator.encode] falls back to, holds 7089 and 4296 of them.
+ */
+private const val MAX_DIGITS = 7089
+private const val MAX_ALPHANUMERIC = 4296
+
+/**
+ * The most bytes of any other text a format holds, counted as the text is written. QR holds 2953,
+ * but Aztec writes runs of digits in four bits each, so text that is mostly digits fits up to its
+ * 3832 digits.
+ */
+private const val MAX_BYTES = 3832
+
+/** The characters a QR code holds in its alphanumeric mode. */
+private const val QR_ALPHANUMERIC = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ \$%*+-./:"
 
 /** Barcodes longer than this many characters are too wide to scan from a screen. */
 private const val LINEAR_MAX = 80
@@ -48,7 +62,7 @@ private const val CODE_39_CHARACTERS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ -.\
 object CodeRules {
 
     fun problem(text: String, type: CodeType): CodeProblem? {
-        if (text.toByteArray(Charsets.UTF_8).size > MAX_BYTES) return CodeProblem.TooLong
+        if (beyondEveryFormat(text)) return CodeProblem.TooLong
         if (type.linear && text.length > LINEAR_MAX) return CodeProblem.TooLong
         return when (type) {
             CodeType.EAN_13 -> gtin(text, 12, R.string.format_needs_12_13)
@@ -96,6 +110,20 @@ object CodeRules {
         text.length != length && text.length != length + 1 -> CodeProblem.DigitCount(requirement)
         text.length == length + 1 && !validGtin(text, length) -> CodeProblem.CheckDigit(checkDigit(text.dropLast(1)))
         else -> null
+    }
+
+    /** Whether [text] is Latin-1 alone, which the formats write as Latin-1; other text they write in UTF-8. */
+    internal fun latin1(text: String): Boolean = Charsets.ISO_8859_1.newEncoder().canEncode(text)
+
+    /**
+     * Whether [text] is more than any format holds of its kind of characters, which spares encoding
+     * it in every format to learn that none fits.
+     */
+    private fun beyondEveryFormat(text: String): Boolean = when {
+        digits(text) -> text.length > MAX_DIGITS
+        text.all { it in QR_ALPHANUMERIC } -> text.length > MAX_ALPHANUMERIC
+        latin1(text) -> text.length > MAX_BYTES
+        else -> text.toByteArray(Charsets.UTF_8).size > MAX_BYTES
     }
 
     private fun digits(text: String) = text.isNotEmpty() && text.all { it in '0'..'9' }

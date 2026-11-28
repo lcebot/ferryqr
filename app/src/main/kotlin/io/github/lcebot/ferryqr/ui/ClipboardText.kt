@@ -1,5 +1,6 @@
 package io.github.lcebot.ferryqr.ui
 
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.ContentResolver
 import android.content.Context
@@ -7,20 +8,26 @@ import android.content.Intent
 import android.net.Uri
 
 /**
- * The most of a clip the page takes in. It is beyond what any format holds, so a longer clip still
- * reads as too long rather than becoming a code of its beginning.
+ * The most of a clip the page takes in. It is beyond what any format holds, as
+ * [io.github.lcebot.ferryqr.generate.CodeRules.problem] counts it, so a longer clip still reads as
+ * too long rather than becoming a code of its beginning.
  */
-private const val CLIP_MAX_CHARS = 4096
+private const val CLIP_MAX_CHARS = 8192
 
 /**
- * The text on the clipboard, up to [CLIP_MAX_CHARS]. Some apps put text on the clipboard as a
+ * The text on the clipboard, up to [CLIP_MAX_CHARS], for the page to start from. A clip marked
+ * sensitive, as password managers and FerryQR's own copies of secrets are, is left where it is, so a
+ * secret is never shown and drawn without being asked for. Some apps put text on the clipboard as a
  * content URI, which `coerceToText` would read to its end however large it is, so the URI is read
  * here only as far as the field can take. It asks the clipboard and possibly another app's
  * provider, so it runs off the main thread.
  */
 internal fun readClipboardText(context: Context): String? {
     val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return null
-    if (clipboard.primaryClipDescription?.hasMimeType("text/*") != true) return null
+    val description = clipboard.primaryClipDescription ?: return null
+    if (!description.hasMimeType("text/*")) return null
+    // Password managers set the mark below API 33 too, so it is read on every version.
+    if (description.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE) == true) return null
     val clip = clipboard.primaryClip ?: return null
     if (clip.itemCount == 0) return null
     val item = clip.getItemAt(0)

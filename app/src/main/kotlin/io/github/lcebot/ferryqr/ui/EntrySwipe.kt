@@ -126,12 +126,6 @@ internal class EntrySwipe {
     val backdrop = Animatable(1f)
 
     /**
-     * Whether undo has brought the entry back and it waits its turn to fly back or is on its way, so
-     * an entry composed again meanwhile does not start its return over.
-     */
-    internal var returning = false
-
-    /**
      * What a favorite swipe will do, fixed when it starts, so an entry sliding back after the
      * change still shows the change it made rather than the opposite one.
      */
@@ -174,6 +168,8 @@ internal class EntrySwipe {
         val list = setup.list
         val magnet = setup.magnet
         release?.cancel()
+        // One caught waiting for its turn to fly back, or on its way, is the finger's from here.
+        list.departures.caught(setup.entry.text, this)
         list.scope.launch { backdrop.snapTo(1f) }
         acting = false
         shift.held = false
@@ -260,13 +256,29 @@ internal class EntrySwipe {
      */
     fun stop(velocity: Float) {
         val swiped = pull ?: return
-        val list = setup.list
-        val magnet = setup.magnet
         val detached = swiped.phase == PullPhase.Detached
         val side = sign(swiped.finger)
         val fast = abs(velocity) >= setup.dismissVelocity
         // A loose entry acts unless flung back; an attached one only when flung on.
         val acts = side != 0f && if (detached) !(fast && sign(velocity) != side) else fast && sign(velocity) == side
+        letGo(swiped, velocity, acts)
+    }
+
+    /**
+     * Lets the entry held by a finger go back into its place without acting, as when its swipe is
+     * taken away while the finger is still down, which is no choice of the finger's.
+     */
+    fun settle() {
+        val swiped = pull?.takeIf { it.phase != PullPhase.Released } ?: return
+        letGo(swiped, 0f, acts = false)
+    }
+
+    /** Lets [swiped] go at [velocity], to act when [acts], as [stop] tells. */
+    private fun letGo(swiped: Pull, velocity: Float, acts: Boolean) {
+        val list = setup.list
+        val magnet = setup.magnet
+        val detached = swiped.phase == PullPhase.Detached
+        val side = sign(swiped.finger)
         swiped.releaseVelocity = velocity
         swiped.dismissing = acts
         swiped.phase = PullPhase.Released
@@ -314,26 +326,22 @@ internal class EntrySwipe {
         }
     }
 
-    /** Brings an entry that flew off back into its place, as when its deletion is undone. */
-    fun comeBack() {
-        val list = setup.list
+    /**
+     * Brings an entry that flew off back into its place, as when its deletion is undone, returning
+     * once it is there and what the swipe showed behind it has faded back in.
+     */
+    suspend fun comeBack() {
         release?.cancel()
-        returning = true
-        release = list.scope.launch {
-            try {
-                launch {
-                    backdrop.snapTo(0f)
-                    backdrop.animateTo(1f, setup.fade)
-                }
-                shift.held = true
-                shift.value.updateBounds(null, null)
-                shift.value.animateTo(0f, setup.settle)
-                acting = false
-                shift.held = false
-            } finally {
-                returning = false
-                list.departures.landed(setup.entry.text, this@EntrySwipe)
+        coroutineScope {
+            launch {
+                backdrop.snapTo(0f)
+                backdrop.animateTo(1f, setup.fade)
             }
+            shift.held = true
+            shift.value.updateBounds(null, null)
+            shift.value.animateTo(0f, setup.settle)
+            acting = false
+            shift.held = false
         }
     }
 }
@@ -399,7 +407,7 @@ internal fun rememberEntrySwipe(
     }
     // An entry swiped away and brought back by undo flies back from where it went, whether it is
     // composed again for that or was still composed, as a row still fading out is.
-    val back = listed && list.departures.returning(entry.text) === swipe
+    val back = listed && list.departures.isReturning(entry.text, swipe)
     LaunchedEffect(back) {
         if (back) list.departures.returnInTurn(entry.text, swipe)
     }
@@ -409,11 +417,16 @@ internal fun rememberEntrySwipe(
     return swipe
 }
 
-/** Lets [swipe] follow horizontal drags; [enabled] is false where the entry takes no swipes. */
+/**
+ * Lets [swipe] follow horizontal drags; [enabled] is false where the entry takes no swipes. A swipe
+ * disabled while a finger holds it, as when the favorites are put in their mode for reordering or a
+ * held tile is folded away, settles back rather than acting: the drag stops as though the finger
+ * had let go, through the callback given with the disabling, which this tells from a release.
+ */
 internal fun Modifier.entrySwipe(swipe: EntrySwipe, enabled: Boolean = true): Modifier = draggable(
     swipe.draggable,
     Orientation.Horizontal,
     enabled = enabled,
     onDragStarted = { swipe.start() },
-    onDragStopped = { swipe.stop(it) },
+    onDragStopped = { velocity -> if (enabled) swipe.stop(velocity) else swipe.settle() },
 )

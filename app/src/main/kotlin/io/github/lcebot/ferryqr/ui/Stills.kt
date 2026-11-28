@@ -12,6 +12,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.IntSize
 import io.github.lcebot.ferryqr.scan.FrozenFrame
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** Whether a layer can blur what it draws, which takes a RenderEffect and so API 31. */
@@ -44,15 +45,21 @@ internal class StillTaker(private val analyzer: ImageAnalysis.Analyzer) : ImageA
      * The next frame in the camera's own orientation, or null when the camera sends none in time
      * or the frame cannot be converted.
      */
+    @OptIn(ExperimentalCoroutinesApi::class)
     suspend fun take(): Shot? {
         val still = CompletableDeferred<Shot?>()
         wanted = still
+        var taken: Shot? = null
         try {
-            return withTimeoutOrNull(STILL_WAIT_MS) { still.await() }
+            taken = withTimeoutOrNull(STILL_WAIT_MS) { still.await() }
+            return taken
         } finally {
             if (wanted === still) wanted = null
             // A still made once the wait is over finds the request cancelled and is released at once.
             still.cancel()
+            // One completed just as the wait gave up beat the cancelling, so nothing but this
+            // releases it.
+            if (taken == null && still.isCompleted && !still.isCancelled) still.getCompleted()?.release()
         }
     }
 

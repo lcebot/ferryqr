@@ -334,6 +334,7 @@ fun ScanScreen(vm: ScanViewModel, onOpenHistory: () -> Unit, onOpenGenerator: ()
                 }
                 PickOverlay(
                     picking.frame.bitmap,
+                    picking.origin,
                     picking.codes,
                     picking.alreadyShown,
                     picking::contentOf,

@@ -12,157 +12,19 @@ import io.github.lcebot.ferryqr.content.DppPayload
 import io.github.lcebot.ferryqr.content.EsimPayload
 import io.github.lcebot.ferryqr.content.EventPayload
 import io.github.lcebot.ferryqr.content.FidoPayload
+import io.github.lcebot.ferryqr.content.Kind
+import io.github.lcebot.ferryqr.content.MINI_PROGRAM_KIND
 import io.github.lcebot.ferryqr.content.MiniProgramPayload
 import io.github.lcebot.ferryqr.content.OtpPayload
-import io.github.lcebot.ferryqr.content.Payload
 import io.github.lcebot.ferryqr.content.SchemePayload
 import io.github.lcebot.ferryqr.content.TextPayload
 import io.github.lcebot.ferryqr.content.WebPayload
 import io.github.lcebot.ferryqr.content.WifiPayload
+import io.github.lcebot.ferryqr.content.kindOf
 import io.github.lcebot.ferryqr.content.sensitiveKind
-import io.github.lcebot.ferryqr.generate.CodeDrawing
-import io.github.lcebot.ferryqr.generate.MiniCodeArt
-import java.lang.ref.WeakReference
-
-/** Where content came from, which decides whether an app's own camera can still see its code. */
-enum class Origin {
-    /** The live camera; the code is still in front of it. */
-    CAMERA,
-
-    /** An image on the phone; another app's scanner can only reach it through its album. */
-    IMAGE,
-
-    /** A history entry; no code is left to scan. */
-    HISTORY,
-
-    /** Text typed on the create page; there is no code to scan. */
-    TYPED,
-}
-
-enum class ActionResult {
-    /** Another app took over; the scanner can close. */
-    Handoff,
-
-    /** Content went to the clipboard. */
-    Copied,
-
-    /** A system screen opened on top; the card stays for when the user comes back. */
-    Done,
-
-    /** Nothing could handle the action. */
-    Unavailable,
-}
-
-/**
- * Something done with content, as a result card and the create page offer it. [app] is the package
- * the action hands off to; its own icon then replaces [icon]. [appName] is the app's name formatted
- * into [label], for the labels that name the app. [opens] marks an action that opens the content
- * elsewhere, as every app action does and the browser too, rather than acting on it. [labeled] keeps
- * the label on a card's button rather than showing only a round icon: every action that opens the
- * content keeps it, and so do actions that would look alike as icons. [choices] are the apps the
- * action may go to when several take it and none is the default, each an action of its own that
- * hands the content to that app; its button then offers them in a menu, and [run] is not used.
- * [blocked] says why the action cannot run, as for an app waiting for the module: a card leaves such
- * an action out, and the create page shows it disabled and says why when it is tapped.
- */
-data class CardAction(
-    @param:StringRes val label: Int,
-    @param:DrawableRes val icon: Int,
-    val app: String? = null,
-    val appName: String? = null,
-    val opens: Boolean = app != null,
-    val labeled: Boolean = opens,
-    val choices: List<CardAction> = emptyList(),
-    val blocked: String? = null,
-    val run: (Activity) -> ActionResult,
-)
-
-/**
- * What the result sheet shows. The first action is the primary one. [image] is the code itself: a
- * picture of one that could not be read, or one drawn again from its content to be scanned from the
- * screen, the base of [drawing] then. [exportable] lets that drawing be shared, copied or saved, for
- * history, where the original is out of sight. [format] is empty for a code that was not read, which
- * leaves nothing to keep in history. [sections] lay out content with a structure of its own, under
- * an empty [headline].
- */
-data class ResultCard(
-    val raw: String,
-    @param:StringRes val kind: Int,
-    @param:DrawableRes val icon: Int,
-    val headline: String,
-    val body: String?,
-    val notes: List<String>,
-    val actions: List<CardAction>,
-    val image: Bitmap? = null,
-    /** What [image] was drawn from when it is a code drawn from content, whose base is [image] itself. */
-    val drawing: CodeDrawing? = null,
-    val format: String = "",
-    val exportable: Boolean = false,
-    val sections: List<CardSection> = emptyList(),
-)
-
-/**
- * What a card builder makes of content of its kind, which is all a card holds besides what the
- * content itself gives every card: its text, its kind and the format it was read in. A null
- * [headline] leads the card with the content's own name.
- */
-internal data class CardBody(
-    val headline: String? = null,
-    val body: String? = null,
-    val notes: List<String> = emptyList(),
-    val actions: List<CardAction> = emptyList(),
-    val sections: List<CardSection> = emptyList(),
-    val image: Bitmap? = null,
-)
-
-/** Parts of a card for content with a structure of its own, such as a boarding pass. */
-sealed interface CardSection {
-    /** A trip from one place to another, with [label] above it when there are several. */
-    data class Route(val label: String?, val from: String, val to: String, val caption: String) : CardSection
-
-    /** Named values, each a label with its value. */
-    data class Fields(val rows: List<Pair<String, String>>) : CardSection
-
-    /** The content exactly as the code holds it. */
-    data class Raw(val text: String) : CardSection
-}
-
-data class Kind(@param:StringRes val label: Int, @param:DrawableRes val icon: Int)
-
-/**
- * The drawing [draw] made last, by the content it was made from, since a card is built again for the
- * same content whenever what it offers may change. It is held weakly, so it goes once nothing shows
- * or hands it on.
- */
-private class LastDrawing<K : Any, T : Any>(private val draw: (K) -> T?) {
-    @Volatile
-    private var last: Pair<K, WeakReference<T>>? = null
-
-    fun of(key: K): T? {
-        last?.let { (drawnFor, drawing) -> if (drawnFor == key) drawing.get()?.let { return it } }
-        return draw(key)?.also { last = key to WeakReference(it) }
-    }
-}
+import io.github.lcebot.ferryqr.generate.CodeDrawings
 
 object Cards {
-
-    /** The kind of a mini program code, read or only located, the one kind a code without content can be. */
-    val MINI_PROGRAM_KIND = Kind(R.string.kind_mini_program, R.drawable.ic_qr_code_scanner)
-
-    fun kindOf(payload: Payload): Kind = when (payload) {
-        is WebPayload -> Kind(R.string.kind_link, R.drawable.ic_link)
-        is SchemePayload -> Kind(R.string.kind_app_link, R.drawable.ic_apps)
-        is FidoPayload -> Kind(R.string.kind_fido, R.drawable.ic_key)
-        is EsimPayload -> Kind(R.string.kind_esim, R.drawable.ic_sim_card)
-        is DppPayload -> Kind(R.string.kind_dpp, R.drawable.ic_wifi)
-        is WifiPayload -> Kind(R.string.kind_wifi, R.drawable.ic_wifi)
-        is ContactPayload -> Kind(R.string.kind_contact, R.drawable.ic_person_add)
-        is EventPayload -> Kind(R.string.kind_event, R.drawable.ic_event)
-        is TextPayload -> Kind(R.string.kind_text, R.drawable.ic_notes)
-        is MiniProgramPayload -> MINI_PROGRAM_KIND
-        is BoardingPassPayload -> Kind(R.string.kind_boarding_pass, R.drawable.ic_flight)
-        is OtpPayload -> Kind(R.string.kind_otp, R.drawable.ic_password)
-    }
 
     /**
      * A probable WeChat mini program code that could not be read, shown as [crop]. With the module
@@ -203,30 +65,14 @@ object Cards {
         body.copy(image = crop).toCard("", MINI_PROGRAM_KIND, context.getString(R.string.mini_headline))
 
     /**
-     * A scan's way to WeChat and its card share one drawing of a 720 pixel square, and so do the
-     * cards built again for it as an app's readiness changes or the language does.
+     * The card for the content [source] read, led by the content's own name as [ContentNames.headline]
+     * gives it, so the card calls the content what its row and tile do. [routing] holds the apps that
+     * take content of a kind only they handle.
      */
-    private val miniDrawings = LastDrawing<String, Bitmap> { raw -> MiniCodeArt.draw(raw) }
-
-    /** A history card built again keeps its code's drawing rather than drawing it anew. */
-    private val codeDrawings = LastDrawing<Pair<String, String>, CodeDrawing> { (text, format) -> CodeDrawing.redraw(text, format) }
-
-    /** The mini program code holding [raw], drawn as WeChat draws its codes, or null when none can hold it. */
-    fun miniCodeDrawing(raw: String): Bitmap? = miniDrawings.of(raw)
-
-    /** [text] read in [format] drawn again as [CodeDrawing.redraw] draws it, or null when nothing can hold it. */
-    fun codeDrawing(text: String, format: String): CodeDrawing? = codeDrawings.of(text to format)
-
-    /**
-     * The card for [content], led by the content's own name as [ContentNames.headline] gives it, so
-     * the card calls the content what its row and tile do. [scannedAt] is when the code was read,
-     * which dates what a code leaves undated. [routing] holds the apps that take content of a kind
-     * only they handle, and whether one was tried before the card shows.
-     */
-    fun build(env: FerryEnv, content: ReadContent, origin: Origin, scannedAt: Long, routing: Routing): ResultCard {
+    fun build(env: FerryEnv, source: CardSource.Read, routing: Routing): ResultCard {
+        val content = source.content
         val names = content.names(env.context, null)
-        return body(env, content.payload, names, content.format, origin, scannedAt, routing)
-            .toCard(content.payload.raw, content.kind, names.headline, content.format)
+        return body(env, source, names, routing).toCard(content.payload.raw, content.kind, names.headline, content.format)
     }
 
     /**
@@ -256,27 +102,22 @@ object Cards {
         sections = sections,
     )
 
-    private fun body(
-        env: FerryEnv,
-        payload: Payload,
-        names: ContentNames,
-        format: String,
-        origin: Origin,
-        scannedAt: Long,
-        routing: Routing,
-    ): CardBody = when (payload) {
-        is WebPayload -> web(env, payload, origin)
-        is SchemePayload -> scheme(env, payload, names, origin)
-        is FidoPayload -> passkey(env.context, payload, scannedAt, routing)
-        is BoardingPassPayload -> boardingPass(env.context, payload, scannedAt)
-        is OtpPayload -> otp(env, payload, origin)
-        is EsimPayload -> esim(env, payload, names, routing)
-        is DppPayload -> dpp(env.context, payload, routing)
-        is WifiPayload -> wifi(env.context, payload)
-        is ContactPayload -> contact(payload, names)
-        is EventPayload -> event(env.context, payload, names)
-        is TextPayload -> text(env.context, payload, format)
-        is MiniProgramPayload -> miniProgramCode(env, payload, origin)
+    private fun body(env: FerryEnv, source: CardSource.Read, names: ContentNames, routing: Routing): CardBody {
+        val origin = source.origin
+        return when (val payload = source.content.payload) {
+            is WebPayload -> web(env, payload, origin)
+            is SchemePayload -> scheme(env, payload, names, origin)
+            is FidoPayload -> passkey(env.context, payload, source.scannedAt, source.tried, routing)
+            is BoardingPassPayload -> boardingPass(env.context, payload, source.scannedAt)
+            is OtpPayload -> otp(env, payload, origin)
+            is EsimPayload -> esim(env, payload, names, source.tried, routing)
+            is DppPayload -> dpp(env.context, payload, source.tried)
+            is WifiPayload -> wifi(env.context, payload)
+            is ContactPayload -> contact(payload, names)
+            is EventPayload -> event(env.context, payload, names)
+            is TextPayload -> text(env.context, payload, source.content.format)
+            is MiniProgramPayload -> miniProgramCode(env, payload, origin)
+        }
     }
 
     /**
@@ -286,7 +127,7 @@ object Cards {
      */
     private fun miniProgramCode(env: FerryEnv, payload: MiniProgramPayload, origin: Origin): CardBody {
         val context = env.context
-        val image = miniCodeDrawing(payload.raw)
+        val image = CodeDrawings.mini(payload.raw)
         val wechat = ActiveFerries.WECHAT
         val actions = buildList {
             if (image != null) {
@@ -357,7 +198,8 @@ object Cards {
      * The action that hands content to one of [apps], those that take it for one purpose, as
      * [FerryEnv.apps] finds them: straight to the only one, and through a menu at its button when
      * there are several, so content such as an activation code never goes to an app unasked. With
-     * none, nothing handles it. [result] is what opening an app means for the card.
+     * none there is no action, so the card leads with what can still be done. [result] is what
+     * opening an app means for the card.
      */
     internal fun appsAction(
         @StringRes label: Int,
@@ -365,11 +207,13 @@ object Cards {
         apps: List<AppCandidate>,
         result: ActionResult,
         opens: Boolean = false,
-    ): CardAction {
+    ): CardAction? {
+        if (apps.isEmpty()) return null
         fun launch(app: AppCandidate): (Activity) -> ActionResult = { activity ->
             if (Launch.start(activity, app.intent)) result else ActionResult.Unavailable
         }
         val only = apps.singleOrNull()
+        // Among several, each choice runs on its own and the button only opens the menu.
         val none: (Activity) -> ActionResult = { ActionResult.Unavailable }
         // Each app in the menu shows its own icon, or where it has none, the icon any app falls back to.
         fun choice(app: AppCandidate) = CardAction(label, R.drawable.ic_open_in_new, app.pkg, app.name, opens = opens, run = launch(app))
@@ -377,7 +221,7 @@ object Cards {
             label,
             icon,
             opens = opens,
-            choices = if (apps.size > 1) apps.map(::choice) else emptyList(),
+            choices = if (only == null) apps.map(::choice) else emptyList(),
             run = if (only != null) launch(only) else none,
         )
     }

@@ -7,6 +7,7 @@ import io.github.lcebot.ferryqr.content.DppPayload
 import io.github.lcebot.ferryqr.content.EsimPayload
 import io.github.lcebot.ferryqr.content.EventPayload
 import io.github.lcebot.ferryqr.content.FidoPayload
+import io.github.lcebot.ferryqr.content.Kind
 import io.github.lcebot.ferryqr.content.MiniProgramPayload
 import io.github.lcebot.ferryqr.content.OtpPayload
 import io.github.lcebot.ferryqr.content.SchemePayload

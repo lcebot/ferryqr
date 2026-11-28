@@ -75,6 +75,12 @@ internal interface FavoriteDragLayout {
     /** Where [key] is drawn in its place among [order], or null where it has none. */
     fun place(key: String, order: List<String>): Rect?
 
+    /**
+     * Where [key] is drawn while it is neither in hand nor gliding into its place, as while it
+     * slides to a new one, or null where the layout keeps no such position.
+     */
+    fun drawnAt(key: String): Rect?
+
     /** [key] has been picked up, [fresh] unless it was caught gliding into its place. */
     fun pickedUp(key: String, fresh: Boolean)
 
@@ -191,10 +197,13 @@ internal class FavoriteDragSession(
     }
 
     /**
-     * Turns the list's mode off, keeping the order reached. Every finished move is kept already; a
-     * drag whose gesture was cut off before it ended is kept here.
+     * Turns the list's mode off, keeping the order reached. A favorite still in hand is let go as a
+     * finger lifting lets it go, gliding into its place on [spec], since the mode ending cuts off the
+     * gesture holding it; that gesture then finds nothing in hand to let go. Every finished move is
+     * kept already.
      */
-    fun finish() {
+    fun finish(spec: FiniteAnimationSpec<Rect>) {
+        hand?.let { drop(it, spec) }
         keep()
         active = false
     }
@@ -202,11 +211,12 @@ internal class FavoriteDragSession(
     /**
      * Picks up [key] in [layout], held [grab] from the top-left of where it is drawn, or says it is
      * refused: while a favorite is in hand, a second finger on another takes nothing over. One caught
-     * on its way into place goes on from where it is, and any other on its way lands meanwhile.
+     * on its way into place goes on from where it is, as does one caught sliding to a new place, and
+     * any other on its way lands meanwhile.
      */
     fun pickUp(key: String, layout: FavoriteDragLayout, grab: Offset = Offset.Zero): Boolean {
         if (hand != null) return false
-        val at = positionOf(key) ?: layout.place(key, order) ?: return false
+        val at = positionOf(key) ?: layout.drawnAt(key) ?: layout.place(key, order) ?: return false
         val caughtAgain = key in moving
         settles.remove(key)?.job?.cancel()
         if (!engaged) kept = order.toList()

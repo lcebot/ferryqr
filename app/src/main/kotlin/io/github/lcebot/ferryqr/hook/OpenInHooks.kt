@@ -7,6 +7,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -69,7 +70,7 @@ internal object OpenInHooks {
         val current = Installed(app, classLoader).also { installed = it }
         val handoff = try {
             when (val strategy = app.strategy) {
-                is Strategy.FinishWithResult -> FinishWithResult(xposed, app.pkg, strategy)
+                is Strategy.FinishWithResult -> FinishWithResult(xposed, app.pkg, strategy, classLoader)
                 is Strategy.ReplaceResult -> ReplaceResult(xposed, app.pkg, strategy, classLoader)
                 is Strategy.FeedCamera -> feedCamera(xposed)
             }
@@ -150,7 +151,7 @@ internal object OpenInHooks {
             val app = chain.getArg(0) as? Application ?: return@after
             if (!done.compareAndSet(false, true)) return@after
             // Removing a hook from inside its own callback is left to the next main loop turn.
-            Handler(Looper.getMainLooper()).post { handle?.unhook() }
+            Handler(Looper.getMainLooper()).postGuarded { handle?.unhook() }
             try {
                 action(app)
             } catch (t: Throwable) {
@@ -161,12 +162,7 @@ internal object OpenInHooks {
 
     private fun register(current: Installed, context: Context, handoff: Handoff) {
         val filter = IntentFilter(OpenInProtocol.ACTION_HANDOFF)
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(c: Context, intent: Intent) {
-                if (intent.action != OpenInProtocol.ACTION_HANDOFF) return
-                resultCode = if (handoff.accept(intent)) OpenInProtocol.RESULT_ACCEPTED else OpenInProtocol.RESULT_DECLINED
-            }
-        }
+        val receiver = HandoffReceiver(handoff)
         if (current.retired) return
         // The permission is FerryQR's own signature permission, so only FerryQR can reach these.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -192,26 +188,100 @@ internal object OpenInHooks {
             FrameFeed.arm(
                 intent.getStringExtra(OpenInProtocol.EXTRA_TEXT),
                 intent.getByteArrayExtra(OpenInProtocol.EXTRA_IMAGE),
-                intent.getLongExtra(OpenInProtocol.EXTRA_ID, 0L),
             )
         }
     }
 }
 
-/** Takes one handoff broadcast on the main thread. Returns whether the app will open its content. */
+/**
+ * Takes one handoff broadcast on the main thread. Returns whether the app will open its content.
+ * Each handoff reaches it once, since [HandoffReceiver] answers its retries.
+ */
 private fun interface Handoff {
     fun accept(intent: Intent): Boolean
+}
+
+/**
+ * Answers FerryQR's handoff broadcasts. A retry of the handoff answered last, told apart by its
+ * [OpenInProtocol.EXTRA_ID], gets the same answer without reaching [handoff] again, so it can
+ * neither restart that handoff nor carry it out twice.
+ *
+ * This runs as the app's own code, outside the framework's protection of hook callbacks, so a
+ * failure declines the handoff rather than crashing the app.
+ */
+private class HandoffReceiver(private val handoff: Handoff) : BroadcastReceiver() {
+    private var lastId = 0L
+    private var lastResult = OpenInProtocol.RESULT_DECLINED
+
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != OpenInProtocol.ACTION_HANDOFF) return
+        resultCode = try {
+            answer(context, intent)
+        } catch (t: Throwable) {
+            HookLog.e("handoff failed", t)
+            OpenInProtocol.RESULT_DECLINED
+        }
+    }
+
+    private fun answer(context: Context, intent: Intent): Int {
+        if (!permissionIsFerryQRs(context)) return OpenInProtocol.RESULT_DECLINED
+        val id = intent.getLongExtra(OpenInProtocol.EXTRA_ID, 0L)
+        if (id != 0L && id == lastId) return lastResult
+        val result = if (handoff.accept(intent)) OpenInProtocol.RESULT_ACCEPTED else OpenInProtocol.RESULT_DECLINED
+        lastId = id
+        lastResult = result
+        return result
+    }
+
+    /**
+     * Whether the permission the receiver requires of its sender may still be FerryQR's. Once
+     * FerryQR is uninstalled while the app keeps running, an app installed after it could define
+     * and hold the same permission, so a permission seen to belong to another package is refused.
+     * The system hides the defining package from an app that cannot see it, as the hosts usually
+     * cannot see FerryQR, and a permission whose owner cannot be told is taken as FerryQR's, since
+     * refusing it would refuse every handoff.
+     */
+    private fun permissionIsFerryQRs(context: Context): Boolean {
+        val owner = try {
+            context.packageManager.getPermissionInfo(OpenInProtocol.PERMISSION, 0).packageName
+        } catch (e: PackageManager.NameNotFoundException) {
+            null
+        }
+        if (owner == null || owner == OpenInProtocol.PACKAGE) return true
+        HookLog.w("handoff declined: its permission is defined by $owner")
+        return false
+    }
+}
+
+/**
+ * Runs [action] on this handler's thread. What runs there is the app's own code, outside the
+ * framework's protection of hook callbacks, so a failure is logged rather than crashing the app.
+ */
+private fun Handler.postGuarded(action: () -> Unit) {
+    post {
+        try {
+            action()
+        } catch (t: Throwable) {
+            HookLog.e("posted task failed", t)
+        }
+    }
 }
 
 /**
  * Closes the camera screen as soon as it is created, returning the content to the screen that
  * opened it. The screen is found through the framework's Instrumentation, so the hook holds even
  * where the screen inherits onCreate, and costs one name comparison per activity.
+ *
+ * The screens are matched by name, which holds even where the app loads them through another
+ * class loader. When the class loader the module is given finds none of the camera screens, or
+ * none of the screens that open them, setting up logs it once, so a version that renamed them
+ * shows up in the log while matching goes on.
  */
 private class FinishWithResult(
     xposed: XposedInterface,
     pkg: String,
     private val strategy: Strategy.FinishWithResult,
+    classLoader: ClassLoader,
 ) : Handoff {
     private class Armed(val text: String, val until: Long)
 
@@ -222,7 +292,6 @@ private class FinishWithResult(
 
     @Volatile
     private var armed: Armed? = null
-    private var lastId = 0L
 
     /**
      * The camera screen created last. A handoff that arrives just after it came up closes it, while
@@ -232,6 +301,9 @@ private class FinishWithResult(
     private var shown: Shown? = null
 
     init {
+        if (strategy.activities.none { exists(it, classLoader) } || strategy.callers.none { exists(it, classLoader) }) {
+            HookLog.w("scanner screens of $pkg not found by its class loader; matching them by name")
+        }
         val created = listOf(
             Instrumentation::class.java.getMethod("callActivityOnCreate", Activity::class.java, Bundle::class.java),
             Instrumentation::class.java.getMethod(
@@ -246,7 +318,7 @@ private class FinishWithResult(
                 shown = Shown(WeakReference(activity), SystemClock.elapsedRealtimeNanos())
                 val a = armed ?: return@after
                 armed = null
-                if (SystemClock.uptimeMillis() <= a.until) main.post { finish(activity, a.text) }
+                if (SystemClock.uptimeMillis() <= a.until) main.postGuarded { finish(activity, a.text) }
             }
         }
     }
@@ -254,15 +326,12 @@ private class FinishWithResult(
     override fun accept(intent: Intent): Boolean {
         val text = intent.getStringExtra(OpenInProtocol.EXTRA_TEXT) ?: return false
         val id = intent.getLongExtra(OpenInProtocol.EXTRA_ID, 0L)
-        // A retry of a handoff that was already taken must not close the scanner twice.
-        if (id != 0L && id == lastId) return true
-        lastId = id
         val open = shown
             ?.takeIf { id != 0L && it.at >= id }
             ?.activity?.get()
             ?.takeUnless { it.isFinishing || it.isDestroyed }
         if (open != null) {
-            main.post { finish(open, text) }
+            main.postGuarded { finish(open, text) }
         } else {
             armed = Armed(text, SystemClock.uptimeMillis() + ARMED_MS)
         }
@@ -275,6 +344,16 @@ private class FinishWithResult(
         for ((key, value) in strategy.extras) data.putExtra(key, value.replace(Strategy.TEXT, text))
         activity.setResult(Activity.RESULT_OK, data)
         activity.finish()
+    }
+
+    /** Looks [name] up without initialising it, so none of the app's code runs early. */
+    private fun exists(name: String, classLoader: ClassLoader): Boolean = try {
+        Class.forName(name, false, classLoader)
+        true
+    } catch (e: ClassNotFoundException) {
+        false
+    } catch (e: LinkageError) {
+        false
     }
 }
 
@@ -296,7 +375,6 @@ private class ReplaceResult(
 
     @Volatile
     private var armed: Armed? = null
-    private var lastId = 0L
 
     /** Whether the result constructor is hooked; text is shown to the camera when it is not. */
     private val replaces: Boolean
@@ -322,19 +400,15 @@ private class ReplaceResult(
             armed = null
             // A picture shows the code as it is; text alone is drawn as a QR code.
             val picture = intent.getByteArrayExtra(OpenInProtocol.EXTRA_IMAGE)
-            return FrameFeed.arm(if (picture != null) null else text, picture, id)
+            return FrameFeed.arm(if (picture != null) null else text, picture)
         }
-        // A retry of the handoff already taken keeps its placeholder, so a frame read in between still matches.
-        if (id == 0L || id != lastId) {
-            lastId = id
-            val type = strategy.types[intent.getStringExtra(OpenInProtocol.EXTRA_TYPE) ?: OpenInApps.DEFAULT_TYPE]
-                ?: strategy.types[OpenInApps.DEFAULT_TYPE]
-            // Upper case letters and digits fit the smallest QR version, which any decoder reads at once.
-            val serial = (if (id != 0L) id else SystemClock.elapsedRealtimeNanos()).toULong().toString(36).uppercase()
-            armed = Armed("FERRYQR $serial", text, text.toByteArray(Charsets.UTF_8), type, SystemClock.uptimeMillis() + ARMED_MS)
-        }
-        val placeholder = armed?.placeholder ?: return false
-        return FrameFeed.arm(placeholder, null, id)
+        val type = strategy.types[intent.getStringExtra(OpenInProtocol.EXTRA_TYPE) ?: OpenInApps.DEFAULT_TYPE]
+            ?: strategy.types[OpenInApps.DEFAULT_TYPE]
+        // Upper case letters and digits fit the smallest QR version, which any decoder reads at once.
+        val serial = (if (id != 0L) id else SystemClock.elapsedRealtimeNanos()).toULong().toString(36).uppercase()
+        val placeholder = "FERRYQR $serial"
+        armed = Armed(placeholder, text, text.toByteArray(Charsets.UTF_8), type, SystemClock.uptimeMillis() + ARMED_MS)
+        return FrameFeed.arm(placeholder, null)
     }
 
     private fun replace(chain: XposedInterface.Chain): Any? {

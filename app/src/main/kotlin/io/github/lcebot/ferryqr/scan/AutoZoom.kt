@@ -116,7 +116,7 @@ class AutoZoom {
         lastSeenAt = now
         if (userOverride || stalled || gaveUp) return false
 
-        val box = Rect(suspects.first()).apply { for (i in 1 until suspects.size) union(suspects[i]) }
+        val box = suspects.union()
         val fill = max(box.width(), box.height()) / min(frameWidth, frameHeight).toFloat()
         if (fill <= 0f || fill >= SMALL_FILL) {
             smallSince = 0L

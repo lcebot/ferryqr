@@ -29,9 +29,6 @@ internal object Launch {
         false
     }
 
-    /** Opens [url] in a browser, even when an app holds a verified App Link for it. */
-    fun browser(activity: Activity, url: String): Boolean = start(activity, Intents.browser(url, InstalledApps.browser(activity)))
-
     /** Succeeds only when an app other than a browser claims the link, such as a verified App Link. */
     fun nonBrowser(activity: Activity, url: String) = start(activity, Intents.nonBrowser(url))
 

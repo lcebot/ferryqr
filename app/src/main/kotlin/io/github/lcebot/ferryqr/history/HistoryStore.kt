@@ -5,10 +5,10 @@ import android.content.Context
 import android.os.LocaleList
 import android.util.AtomicFile
 import io.github.lcebot.ferryqr.AppSettings
+import io.github.lcebot.ferryqr.content.Kind
 import io.github.lcebot.ferryqr.dispatch.ContentNames
-import io.github.lcebot.ferryqr.dispatch.Kind
 import io.github.lcebot.ferryqr.dispatch.ReadContent
-import io.github.lcebot.ferryqr.languages
+import io.github.lcebot.ferryqr.configurationChanges
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.OutputStream
@@ -114,14 +114,18 @@ class HistoryStore private constructor(private val context: Context) {
 
     /**
      * Whether what the shortcuts show or carry changed since they were last brought in line, as
-     * [shortcutView] tells, or a change of language or of the settings for sensitive kinds makes it.
-     * Guarded by [lock].
+     * [shortcutView] tells, or a change of language, of the colours their icons are drawn in, or of
+     * the settings for sensitive kinds makes it. Guarded by [lock].
      */
     private var shortcutsStale = false
 
     /** The languages the shortcuts were last labelled in, null until they first are. */
     @Volatile
     private var shortcutLanguages: LocaleList? = null
+
+    /** The colours the shortcuts' icons were last drawn in, null until they first are. */
+    @Volatile
+    private var shortcutColors: Pair<Int, Int>? = null
 
     private val _entries = MutableStateFlow<List<HistoryEntry>?>(null)
 
@@ -177,13 +181,20 @@ class HistoryStore private constructor(private val context: Context) {
                 if (stale) syncShortcuts(snapshot)
             }
         }
-        // Unnamed shortcuts are labelled with titles in the app's language, so a new language labels
-        // them again. Before they are first labelled there is nothing to label again, since that
-        // first time takes the language of the moment.
+        // Unnamed shortcuts are labelled with titles in the app's language, and their icons are drawn
+        // in the system's accent colours, which follow the wallpaper, so a new language or new colours
+        // bring them in line again. Before they are first made there is nothing to make again, since
+        // that first time takes the language and colours of the moment.
         scope.launch {
-            (context as Application).languages(this).collect { locales ->
+            (context as Application).configurationChanges().collect { configuration ->
                 val labelled = shortcutLanguages
-                if (labelled != null && locales != labelled) markShortcutsStale()
+                val drawn = shortcutColors
+                if (
+                    (labelled != null && configuration.locales != labelled) ||
+                    (drawn != null && FavoriteShortcuts.iconColors(context) != drawn)
+                ) {
+                    markShortcutsStale()
+                }
             }
         }
         // Each shortcut carries its entry in the saved form, which depends on whether the settings
@@ -203,6 +214,7 @@ class HistoryStore private constructor(private val context: Context) {
     /** Shortcuts the launcher refuses leave the history and its saving untouched. */
     private fun syncShortcuts(entries: List<HistoryEntry>) {
         shortcutLanguages = context.resources.configuration.locales
+        shortcutColors = FavoriteShortcuts.iconColors(context)
         try {
             FavoriteShortcuts.update(context, favoritesOf(entries))
         } catch (e: Exception) {
@@ -373,34 +385,73 @@ class HistoryStore private constructor(private val context: Context) {
     private fun ownLabel(content: ReadContent, label: String): String? =
         label.trim().takeIf { content.names(context, null).isOwnName(it) }
 
-    /** Deletes [deleted] in one change, so the page and the saved file see them go together. */
-    fun delete(deleted: Collection<HistoryEntry>) {
+    /**
+     * Deletes [deleted] in one change, so the page and the saved file see them go together, and
+     * returns the entries it removed, as the history held them. An entry gone already, as one
+     * deleted another way meanwhile, is not among them.
+     */
+    fun delete(deleted: Collection<HistoryEntry>): List<HistoryEntry> {
         val texts = deleted.mapTo(HashSet()) { it.text }
-        update { entries -> entries.filterNot { it.text in texts } }
+        return update(
+            unread = emptyList(),
+            change = { entries -> entries.filterNot { it.text in texts } },
+            effect = { before, _ -> before.filter { it.text in texts } },
+        )
     }
 
-    /** Puts deleted entries back where their times place them, except content scanned again since. */
-    fun restore(deleted: List<HistoryEntry>) = update { entries ->
-        val present = entries.mapTo(HashSet()) { it.text }
-        (entries + deleted.filter { it.text !in present }).sortedByDescending { it.time }
+    /**
+     * Puts deleted entries back where their times place them, except content scanned again since,
+     * and returns those it put back, in the order of [deleted], each content once.
+     */
+    fun restore(deleted: List<HistoryEntry>): List<HistoryEntry> {
+        val distinct = deleted.distinctBy { it.text }
+        return update(
+            unread = emptyList(),
+            change = { entries ->
+                val present = entries.mapTo(HashSet()) { it.text }
+                (entries + distinct.filter { it.text !in present }).sortedByDescending { it.time }
+            },
+            // Compared with what the change leaves after the size limit, which can drop an old entry
+            // put back at once.
+            effect = { before, after ->
+                val was = before.mapTo(HashSet()) { it.text }
+                val now = after.mapTo(HashSet()) { it.text }
+                distinct.filter { it.text !in was && it.text in now }
+            },
+        )
     }
 
     /** Removes every entry that is not a favorite. */
     fun clear() = update { entries -> entries.filter { it.favorite } }
 
-    private fun update(change: (List<HistoryEntry>) -> List<HistoryEntry>) {
-        synchronized(lock) {
+    private fun update(change: (List<HistoryEntry>) -> List<HistoryEntry>): Unit = update(Unit, change) { _, _ -> }
+
+    /**
+     * Applies [change] and returns what [effect] finds it did, from the entries before and after it,
+     * worked out under the same lock, so no other change comes between. While the file is still
+     * being read, the change waits for it, and since what it will do is not known yet, this returns
+     * [unread].
+     */
+    private fun <R> update(
+        unread: R,
+        change: (List<HistoryEntry>) -> List<HistoryEntry>,
+        effect: (before: List<HistoryEntry>, after: List<HistoryEntry>) -> R,
+    ): R {
+        val result = synchronized(lock) {
             val current = _entries.value
             if (current == null) {
                 pending += change
-                return
+                return unread
             }
             val next = limited(change(current))
-            if (next == current) return
+            val did = effect(current, next)
+            if (next == current) return did
             if (shortcutView(next) != shortcutView(current)) shortcutsStale = true
             _entries.value = next
+            did
         }
         saves.trySend(Unit)
+        return result
     }
 
     /** Entries other than favorites past [MAX_ENTRIES] are dropped. */
@@ -446,6 +497,9 @@ class HistoryStore private constructor(private val context: Context) {
                     null
                 }
             }
+                // Content is kept once, which the page keys its rows by, so a file holding some twice
+                // keeps the first, the newest, rather than leaving the page unable to show it.
+                .distinctBy { it.text }
         } catch (e: Exception) {
             whole = false
             emptyList()

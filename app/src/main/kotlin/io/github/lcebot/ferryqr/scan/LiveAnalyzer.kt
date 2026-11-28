@@ -7,7 +7,6 @@ import android.os.SystemClock
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import kotlin.math.hypot
-import kotlin.math.max
 
 /**
  * While nothing is in view, the detector looks for codes zxing-cpp cannot see at this interval. It
@@ -32,8 +31,6 @@ private const val CANDIDATE_KEEP_MS = 900L
 
 /** Codes decoded per deep pass, so a page full of codes cannot stall a frame. */
 private const val DEEP_PER_PASS = 3
-
-private const val MIN_REGION_PADDING = 48
 
 /**
  * A located mini program code that cannot be read is offered to WeChat once two looks in a row
@@ -60,7 +57,23 @@ sealed interface LiveReport {
 
     class Sighted(override val generation: Long, val sighting: Sighting?) : LiveReport
 
-    class Hit(
+    /**
+     * The one code in view, read in a [frameWidth] by [frameHeight] frame, which [wasShown] tells
+     * had its marker on screen before. It goes on without the frame, which nothing shows.
+     */
+    class Single(
+        override val generation: Long,
+        val detection: Detection,
+        val frameWidth: Int,
+        val frameHeight: Int,
+        val wasShown: Boolean,
+    ) : LiveReport
+
+    /**
+     * Several codes in view, to pick from on [frame], of which [alreadyShown] had their markers on
+     * screen before.
+     */
+    class Several(
         override val generation: Long,
         val frame: Bitmap,
         val codes: List<Found>,
@@ -563,11 +576,10 @@ class LiveAnalyzer(
         val lost = candidates.minis().filterNot { lookAgain(frame, it, now) }
         if (lost.isNotEmpty()) survey(frame, Look.QUICK, now)
         for (candidate in candidates.forDeepRead()) {
-            val region = candidate.region.paddedWithin(frame.width, frame.height)
-            var read = frame.region(region, enlarged = true)?.use { zxing.readRegion(it) }.orEmpty()
-            if (read.isEmpty() && frame.ready && now - candidate.wechatAt >= WECHAT_INTERVAL_MS) {
-                candidate.wechatAt = now
-                read = frame.region(region, enlarged = false)?.use { wechat.decode(it) }.orEmpty()
+            val read = frame.deepRead(candidate.region, zxing, wechat) {
+                val due = frame.ready && now - candidate.wechatAt >= WECHAT_INTERVAL_MS
+                if (due) candidate.wechatAt = now
+                due
             }
             read.forEach { collect(it, now) }
         }
@@ -620,19 +632,24 @@ class LiveAnalyzer(
         Sighting(frame.width, frame.height, waiting.union(), deep, found = collection.announce())
 
     /**
-     * Reports what was collected, with the mini program codes located but still unread, and hands
-     * the frame on with it.
+     * Reports what was collected, with the mini program codes located but still unread. A single
+     * code read goes on with the frame's size alone, and only several codes, which the picker shows
+     * on the frame, have the frame turned into colour and handed on with them.
      */
     private fun finish(frame: UprightFrame, shown: Set<String>) {
+        val codes = collection.found() + candidates.located().map { it.locatedIn(frame.width, frame.height) }
+        val single = codes.soleRead()
+        if (single != null) {
+            reported = true
+            report(LiveReport.Single(generation, single, frame.width, frame.height, single.text in shown))
+            return
+        }
         val upright = frame.bitmap()
-        val codes = collection.found() + candidates.located().map { it.locatedIn(upright.width, upright.height) }
         reported = true
         frame.handedOn = true
-        report(LiveReport.Hit(generation, upright, codes, shown))
+        report(LiveReport.Several(generation, upright, codes, shown))
     }
 }
-
-private fun List<Rect>.union(): Rect = Rect(first()).apply { for (i in 1 until size) union(this@union[i]) }
 
 /** Two boxes for one code: their overlap covers most of the smaller one. */
 private fun Rect.overlapsMostly(other: Rect): Boolean {
@@ -640,13 +657,4 @@ private fun Rect.overlapsMostly(other: Rect): Boolean {
     if (!inter.intersect(other)) return false
     val smaller = minOf(width().toLong() * height(), other.width().toLong() * other.height())
     return smaller > 0 && inter.width().toLong() * inter.height() * 2 > smaller
-}
-
-/** Padded so the decoders see the quiet zone around the symbol, within a [width] by [height] frame. */
-internal fun Rect.paddedWithin(width: Int, height: Int): Rect {
-    val region = Rect(this)
-    val pad = max(region.width(), region.height()) / 2 + MIN_REGION_PADDING
-    region.inset(-pad, -pad)
-    if (!region.intersect(0, 0, width, height)) region.set(0, 0, width, height)
-    return region
 }

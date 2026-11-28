@@ -48,8 +48,10 @@ internal fun Cards.web(env: FerryEnv, payload: WebPayload, origin: Origin): Card
         owner?.let { missingNote(env, it) }?.let { add(it) }
     }
     val general = Ferries.general(payload, ranked)
+    // Named while the card is built, off the main thread, so a tap asks the package manager nothing.
+    val page = Intents.browser(payload.url, env.browser)
     val browser = CardAction(R.string.open, R.drawable.ic_open_in_new, opens = true) {
-        if (Launch.browser(it, payload.url)) ActionResult.Handoff else ActionResult.Unavailable
+        if (Launch.start(it, page)) ActionResult.Handoff else ActionResult.Unavailable
     }
     val actions = ferryActions(env, ranked, origin, payload.raw) + browser +
         ferryActions(env, general, origin, payload.raw) + copyAction(payload.raw, payload.sensitiveKind != null) + share(payload.raw)

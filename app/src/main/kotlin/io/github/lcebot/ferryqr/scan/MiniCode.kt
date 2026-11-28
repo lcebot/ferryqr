@@ -100,8 +100,20 @@ internal object MiniCodeCheck {
 
     private class Eye(val x: Double, val y: Double, val r: Double)
 
-    /** Connected dark marks with their centroid, area and principal axis. */
-    private class Marks(val count: Int, val x: DoubleArray, val y: DoubleArray, val area: IntArray, val axisX: DoubleArray, val axisY: DoubleArray, val elongated: BooleanArray)
+    /**
+     * [count] connected dark marks, the background's label included, with their area and centroid
+     * as OpenCV measured them, [fields] values a label in [stats] and x and y pairs in [centroids],
+     * and the principal axis of each elongated one.
+     */
+    private class Marks(val count: Int, private val stats: IntArray, private val fields: Int, private val centroids: DoubleArray) {
+        val axisX = DoubleArray(count)
+        val axisY = DoubleArray(count)
+        val elongated = BooleanArray(count)
+
+        fun area(label: Int): Int = stats[label * fields + Imgproc.CC_STAT_AREA]
+        fun x(label: Int): Double = centroids[2 * label]
+        fun y(label: Int): Double = centroids[2 * label + 1]
+    }
 
     /**
      * Checks the region of a grayscale [gray] around a detector [box]; the result is in [gray]'s
@@ -160,7 +172,7 @@ internal object MiniCodeCheck {
         try {
             // Dark ink becomes foreground.
             Imgproc.adaptiveThreshold(gray, binary, 255.0, Imgproc.ADAPTIVE_THRESH_MEAN_C, Imgproc.THRESH_BINARY_INV, block, 8.0)
-            val eyes = eyes(binary, buffer.points())
+            val eyes = eyes(binary, buffer)
             if (eyes.size < 3) return null
             return ring(marks(binary, buffer), eyes)
         } finally {
@@ -168,20 +180,25 @@ internal object MiniCodeCheck {
         }
     }
 
-    private fun eyes(binary: Mat, points: MatOfPoint2f): List<Eye> {
+    private fun eyes(binary: Mat, buffer: UprightBuffer): List<Eye> {
         val contours = ArrayList<MatOfPoint>()
         val hierarchy = Mat()
         val found = ArrayList<Eye>()
+        val points = buffer.points()
         try {
             // One approximation applies to every contour. Each is used only for its area, enclosing
             // circle and centroid, which the corners of a polygon decide alone, so dropping the
             // pixels along its straight runs changes none of them.
             Imgproc.findContours(binary, contours, hierarchy, Imgproc.RETR_TREE, Imgproc.CHAIN_APPROX_SIMPLE)
             if (hierarchy.empty()) return found
+            // Next, previous, first child and parent of every contour, read out in one call rather
+            // than one per contour.
+            val links = buffer.hierarchy(4 * contours.size)
+            hierarchy.get(0, 0, links)
             for (i in contours.indices) {
-                val child = hierarchy.get(0, i)[2].toInt()
+                val child = links[4 * i + 2]
                 if (child < 0) continue
-                val grandchild = hierarchy.get(0, child)[2].toInt()
+                val grandchild = links[4 * child + 2]
                 if (grandchild < 0) continue
                 val outer = contours[i]
                 val hole = contours[child]
@@ -224,17 +241,22 @@ internal object MiniCodeCheck {
     }
 
     /**
-     * Labels the connected marks of [binary] into [buffer]'s labels, row after row, and returns how
-     * many labels there are, the background's included.
+     * Labels the connected marks of [binary] into [buffer]'s labels, row after row, and returns them
+     * with the area and centroid OpenCV measured for each, copied into [buffer] too.
      */
-    private fun labelMarks(binary: Mat, buffer: UprightBuffer): Int {
+    private fun labelMarks(binary: Mat, buffer: UprightBuffer): Marks {
         val labels = Mat()
         val stats = Mat()
         val centroids = Mat()
         try {
             val n = Imgproc.connectedComponentsWithStats(binary, labels, stats, centroids, 8)
             labels.get(0, 0, buffer.labels(labels.cols() * labels.rows()))
-            return n
+            val fields = stats.cols()
+            val table = buffer.stats(n * fields)
+            stats.get(0, 0, table)
+            val centres = buffer.centroids(2 * n)
+            centroids.get(0, 0, centres)
+            return Marks(n, table, fields, centres)
         } finally {
             labels.release()
             stats.release()
@@ -243,51 +265,42 @@ internal object MiniCodeCheck {
     }
 
     private fun marks(binary: Mat, buffer: UprightBuffer): Marks {
-        val n = labelMarks(binary, buffer)
+        val marks = labelMarks(binary, buffer)
+        val n = marks.count
         val w = binary.cols()
         val h = binary.rows()
         val label = buffer.labels(w * h)
-        // One pass gathers the second moments of every mark for its principal axis.
-        val sx = DoubleArray(n)
-        val sy = DoubleArray(n)
+        // OpenCV measured every mark's area and centroid, so one pass gathers only the second
+        // moments for its principal axis.
         val sxx = DoubleArray(n)
         val syy = DoubleArray(n)
         val sxy = DoubleArray(n)
-        val area = IntArray(n)
         for (y in 0 until h) {
             val row = y * w
             for (x in 0 until w) {
                 val l = label[row + x]
                 if (l == 0) continue
-                area[l]++
-                sx[l] += x.toDouble()
-                sy[l] += y.toDouble()
                 sxx[l] += (x * x).toDouble()
                 syy[l] += (y * y).toDouble()
                 sxy[l] += (x * y).toDouble()
             }
         }
-        val cx = DoubleArray(n)
-        val cy = DoubleArray(n)
-        val ax = DoubleArray(n)
-        val ay = DoubleArray(n)
-        val elongated = BooleanArray(n)
         for (l in 1 until n) {
-            val a = area[l].toDouble()
-            if (a == 0.0) continue
-            cx[l] = sx[l] / a
-            cy[l] = sy[l] / a
-            if (area[l] < 5) continue
-            val vxx = sxx[l] / a - cx[l] * cx[l]
-            val vyy = syy[l] / a - cy[l] * cy[l]
-            val vxy = sxy[l] / a - cx[l] * cy[l]
+            val area = marks.area(l)
+            if (area < 5) continue
+            val a = area.toDouble()
+            val cx = marks.x(l)
+            val cy = marks.y(l)
+            val vxx = sxx[l] / a - cx * cx
+            val vyy = syy[l] / a - cy * cy
+            val vxy = sxy[l] / a - cx * cy
             val tr = vxx + vyy
             val det = vxx * vyy - vxy * vxy
             val disc = sqrt(max(0.0, tr * tr / 4 - det))
             val major = tr / 2 + disc
             val minor = tr / 2 - disc
             if (minor <= 0 || major / minor < 3.0) continue
-            elongated[l] = true
+            marks.elongated[l] = true
             // The eigenvector of the larger eigenvalue.
             var ex = vxy
             var ey = major - vxx
@@ -296,10 +309,10 @@ internal object MiniCodeCheck {
                 ey = vxy
             }
             val len = hypot(ex, ey)
-            ax[l] = ex / len
-            ay[l] = ey / len
+            marks.axisX[l] = ex / len
+            marks.axisY[l] = ey / len
         }
-        return Marks(n, cx, cy, area, ax, ay, elongated)
+        return marks
     }
 
     /** The eye triple whose ring holds the most marks, if that ring passes. */
@@ -324,12 +337,13 @@ internal object MiniCodeCheck {
             var elongated = 0
             var radial = 0
             for (l in 1 until marks.count) {
-                val x = marks.x[l]
-                val y = marks.y[l]
+                val x = marks.x(l)
+                val y = marks.y(l)
                 val d = hypot(x - centre.x, y - centre.y)
                 if (d < inner || d > outer) continue
                 if (near(x, y, e1) || near(x, y, e2) || near(x, y, e3)) continue
-                if (marks.area[l] < 3 || marks.area[l] > maxArea) continue
+                val area = marks.area(l)
+                if (area < 3 || area > maxArea) continue
                 count++
                 if (!marks.elongated[l]) continue
                 elongated++

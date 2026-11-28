@@ -27,6 +27,8 @@ private const val MIN_REGION_SIDE = 400
 /** A region narrower or shorter than this holds too few pixels to be read at all. */
 private const val MIN_REGION_READ = 8
 
+private const val MIN_REGION_PADDING = 48
+
 /**
  * A whole frame held while it shows frozen on screen: a camera frame, or an image of up to 3000
  * pixels a side. Its owner releases it once, when whatever shows it has left the screen, its fade
@@ -47,6 +49,9 @@ class UprightBuffer {
 
     private var luma = ByteArray(0)
     private var labels = IntArray(0)
+    private var stats = IntArray(0)
+    private var centroids = DoubleArray(0)
+    private var hierarchy = IntArray(0)
     private var points: MatOfPoint2f? = null
 
     /**
@@ -65,6 +70,28 @@ class UprightBuffer {
     internal fun labels(size: Int): IntArray {
         if (labels.size < size) labels = IntArray(size)
         return labels
+    }
+
+    /** Room for [size] component statistics, read out with [labels] and grown alike. */
+    internal fun stats(size: Int): IntArray {
+        if (stats.size < size) stats = IntArray(size)
+        return stats
+    }
+
+    /** Room for [size] component centroid coordinates, read out with [labels] and grown alike. */
+    internal fun centroids(size: Int): DoubleArray {
+        if (centroids.size < size) centroids = DoubleArray(size)
+        return centroids
+    }
+
+    /**
+     * Room for [size] contour hierarchy values, four to a contour, which [MiniCodeCheck] reads out at
+     * once for every proposal it checks. It grows like [labels], and only ever to whole contours,
+     * since OpenCV refuses room that ends partway through one.
+     */
+    internal fun hierarchy(size: Int): IntArray {
+        if (hierarchy.size < size) hierarchy = IntArray(size)
+        return hierarchy
     }
 
     /** The float points [MiniCodeCheck] turns each contour into for its enclosing circle. */
@@ -128,21 +155,21 @@ internal fun Mat.toLuma(buffer: UprightBuffer): LumaImage {
  * A camera frame upright, as [width] by [height] pixels. Its grey image for the detector and for
  * deep reads is read straight from the camera's luma plane, and the colour bitmap, which costs
  * several conversions of the whole frame, is made only for the steps that need colour: the frame
- * handed on with a result and the crop of a mini program code. Each is made at most once, as are
- * the grey pixels the mini program code reader reads, and the grey image lives in [buffer], which
- * the next frame reuses. Only once the WeChat engine is [ready] does the frame touch OpenCV.
+ * handed on with several codes to pick from, and the crop of a mini program code. Each is made at
+ * most once, as are the grey pixels the mini program code reader reads, and the grey image lives in
+ * [buffer], which the next frame reuses. Only once the WeChat engine is [ready] does the frame touch OpenCV.
  */
-internal class UprightFrame(private val image: ImageProxy, val buffer: UprightBuffer, val ready: Boolean) {
+internal class UprightFrame(private val image: ImageProxy, val buffer: UprightBuffer, val ready: Boolean) : RegionSource {
     private val turned = image.imageInfo.rotationDegrees % 180 != 0
-    val width = if (turned) image.cropRect.height() else image.cropRect.width()
-    val height = if (turned) image.cropRect.width() else image.cropRect.height()
+    override val width = if (turned) image.cropRect.height() else image.cropRect.width()
+    override val height = if (turned) image.cropRect.width() else image.cropRect.height()
 
     private var bitmap: Bitmap? = null
     private var grayMat: Mat? = null
     private var grayTried = false
     private var lumaImage: LumaImage? = null
 
-    /** Set once [bitmap] is handed on with a result, which then owns it. */
+    /** Set once [bitmap] is handed on in a report of codes to pick from, which then owns it. */
     var handedOn = false
 
     /**
@@ -165,8 +192,8 @@ internal class UprightFrame(private val image: ImageProxy, val buffer: UprightBu
     /** The grey pixels for the mini program code reader, copied once; only asked for once [gray] has an image. */
     fun luma(): LumaImage = lumaImage ?: checkNotNull(gray()).toLuma(buffer).also { lumaImage = it }
 
-    /** [region] of the frame on its own, as [regionCrop] cuts it. */
-    fun region(region: Rect, enlarged: Boolean): RegionCrop? {
+    /** Cut from the grey image, or from the colour one while there is no grey one. */
+    override fun region(region: Rect, enlarged: Boolean): RegionCrop? {
         val gray = gray()
         return if (gray != null) gray.regionCrop(region, enlarged) else bitmap().regionCrop(region, enlarged)
     }
@@ -174,6 +201,14 @@ internal class UprightFrame(private val image: ImageProxy, val buffer: UprightBu
     fun recycle() {
         if (!handedOn) bitmap?.recycle()
     }
+}
+
+/** A still image, whose regions deep reads cut as from a frame. */
+internal class StillRegions(private val image: Bitmap) : RegionSource {
+    override val width: Int get() = image.width
+    override val height: Int get() = image.height
+
+    override fun region(region: Rect, enlarged: Boolean): RegionCrop? = image.regionCrop(region, enlarged)
 }
 
 /**
@@ -196,6 +231,49 @@ fun ImageProxy.toUprightBitmap(): Bitmap {
         if (it !== cropped) cropped.recycle()
     }
 }
+
+/** An upright frame or image of [width] by [height] pixels, whose regions deep reads cut out. */
+internal interface RegionSource {
+    val width: Int
+    val height: Int
+
+    /**
+     * [region] on its own as a bitmap, enlarged when small if [enlarged], as zxing-cpp's deep read
+     * needs; the WeChat decoder takes it at its own size, since it enlarges small codes itself. Null
+     * when too little of the region lies in the source.
+     */
+    fun region(region: Rect, enlarged: Boolean): RegionCrop?
+}
+
+/**
+ * Reads the code located at [region] of this source: zxing-cpp at full resolution first, which
+ * costs a few milliseconds, then the WeChat decoder, far costlier, only when zxing-cpp read nothing
+ * and [allowWeChat] says so. [allowWeChat] is asked only then, so a rate limit can count the tries.
+ * The region is padded first, so the readers see the quiet zone around the symbol.
+ */
+internal fun RegionSource.deepRead(
+    region: Rect,
+    zxing: ZxingEngine,
+    wechat: WeChatEngine,
+    allowWeChat: () -> Boolean,
+): List<Detection> {
+    val padded = region.paddedWithin(width, height)
+    val read = this.region(padded, enlarged = true)?.use { zxing.readRegion(it) }.orEmpty()
+    if (read.isNotEmpty() || !allowWeChat()) return read
+    return this.region(padded, enlarged = false)?.use { wechat.decode(it) }.orEmpty()
+}
+
+/** Padded so the decoders see the quiet zone around the symbol, within a [width] by [height] frame. */
+private fun Rect.paddedWithin(width: Int, height: Int): Rect {
+    val region = Rect(this)
+    val pad = max(region.width(), region.height()) / 2 + MIN_REGION_PADDING
+    region.inset(-pad, -pad)
+    if (!region.intersect(0, 0, width, height)) region.set(0, 0, width, height)
+    return region
+}
+
+/** The smallest box around every one of these; call it only on a list that holds one. */
+internal fun List<Rect>.union(): Rect = Rect(first()).apply { for (i in 1 until size) union(this@union[i]) }
 
 /**
  * A region of an upright frame or image as a bitmap of its own, [scale] times its size there, with
@@ -247,12 +325,8 @@ fun Bitmap.ownedCrop(rect: Rect, scale: (cut: Rect) -> Float = { 1f }): Bitmap? 
     return if (cut === this) copy(Bitmap.Config.ARGB_8888, false) else cut
 }
 
-/**
- * [region] of this colour image, enlarged when small if [enlarged], as zxing-cpp's deep read needs;
- * the WeChat decoder takes it at its own size, since it enlarges small codes itself. Null when too
- * little of the region lies in the image.
- */
-fun Bitmap.regionCrop(region: Rect, enlarged: Boolean): RegionCrop? {
+/** [region] of this colour image, as [RegionSource.region] cuts it. */
+private fun Bitmap.regionCrop(region: Rect, enlarged: Boolean): RegionCrop? {
     val r = clipped(region, width, height) ?: return null
     val scale = if (enlarged) enlargement(r.width(), r.height()) else 1f
     val crop = ownedCrop(r) { scale } ?: return null
@@ -260,10 +334,10 @@ fun Bitmap.regionCrop(region: Rect, enlarged: Boolean): RegionCrop? {
 }
 
 /**
- * [region] of this upright grey frame, as [Bitmap.regionCrop] cuts it from a colour one. Only the
- * region is turned into a bitmap, which costs far less than turning the whole frame into colour.
+ * [region] of this upright grey frame, as [RegionSource.region] cuts it. Only the region is turned
+ * into a bitmap, which costs far less than turning the whole frame into colour.
  */
-internal fun Mat.regionCrop(region: Rect, enlarged: Boolean): RegionCrop? {
+private fun Mat.regionCrop(region: Rect, enlarged: Boolean): RegionCrop? {
     val r = clipped(region, cols(), rows()) ?: return null
     val scale = if (enlarged) enlargement(r.width(), r.height()) else 1f
     val cut = submat(r.top, r.bottom, r.left, r.right)

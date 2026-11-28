@@ -49,7 +49,7 @@ internal class FavoritesSection(
  * or not to [foldedRows], in a page [available] pixels wide inside its margins. [tilesSuggested]
  * says whether tiles were suggested already. It is built again only when one of these changes, or
  * the order [session] moves the favorites into while one is moved, and once composed it hands the
- * order it shows to [session] and what the tiles are laid out from to [board].
+ * order it shows to [session].
  */
 @Composable
 internal fun rememberFavoritesSection(
@@ -61,7 +61,6 @@ internal fun rememberFavoritesSection(
     tilesSuggested: Boolean,
     available: Int,
     session: FavoriteDragSession,
-    board: TileBoard,
 ): FavoritesSection {
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
@@ -74,7 +73,7 @@ internal fun rememberFavoritesSection(
     val moved = if (session.engaged) session.order.toList() else null
     val reordering = session.active
     val section = remember(
-        favorites, layout, folded, foldedRows, tilesSuggested, widths, available, gap, column, moved, reordering, board,
+        favorites, layout, folded, foldedRows, tilesSuggested, widths, available, gap, column, moved, reordering,
     ) {
         val current = favorites.map { it.text }
         // What the history changed while a favorite is moved is merged in here rather than once the
@@ -131,9 +130,6 @@ internal fun rememberFavoritesSection(
             )
         }
     }
-    SideEffect {
-        session.shown(section.order)
-        board.update(section.tiles, section.rowsShown)
-    }
+    SideEffect { session.shown(section.order) }
     return section
 }

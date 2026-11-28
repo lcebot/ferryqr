@@ -52,6 +52,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -61,9 +62,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
@@ -72,9 +71,6 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.CustomAccessibilityAction
-import androidx.compose.ui.semantics.customActions
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -120,11 +116,10 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit, openSaved: String? =
     val recent = lists?.recent.orEmpty()
     val count = lists?.all?.size ?: 0
     val favoriteDrag = remember(scope, haptics, vm) { FavoriteDragSession(scope, haptics) { vm.setOrder(it) } }
-    val board = remember { TileBoard() }
     val listState = rememberLazyListState()
     val historyItems = remember(listState) { HistoryItems(listState) }
     val listDrag = remember(listState, favoriteDrag, haptics, historyItems) {
-        ListDragLayout(listState, favoriteDrag, haptics, historyItems::rowKey, FAVORITES_HEADER_KEY)
+        ListDragLayout(listState, favoriteDrag, haptics, historyItems)
     }
     val settleSpec = MaterialTheme.motionScheme.fastSpatialSpec<Rect>()
     // The count and the clear button are small parts of the bar, while what shows below it is the
@@ -133,11 +128,15 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit, openSaved: String? =
     val barResize = MaterialTheme.motionScheme.fastSpatialSpec<IntSize>()
     val pageFade = MaterialTheme.motionScheme.slowEffectsSpec<Float>()
     val magnetic = remember(scope) { MagneticList(scope) }
+    val board = remember(magnetic, favoriteDrag) { TileBoard(magnetic, favoriteDrag) }
     val favoriting = rememberFavoriteRequester()
-    val messages = rememberHistoryMessages(vm, snackbar, magnetic)
+    val messages = rememberHistoryMessages(vm, snackbar)
+
+    // The swipes that took entries away wait on the undo session they joined, to fly back or go.
+    LaunchedEffect(magnetic, vm) { magnetic.departures.follow(vm.undo) }
 
     // Back leaves reordering before it leaves the page, as Done does; each move was kept as it was made.
-    BackHandler(enabled = favoriteDrag.active) { favoriteDrag.finish() }
+    BackHandler(enabled = favoriteDrag.active) { favoriteDrag.finish(settleSpec) }
 
     LaunchedEffect(openSaved) {
         if (openSaved == null) return@LaunchedEffect
@@ -145,8 +144,8 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit, openSaved: String? =
         onOpened()
     }
 
-    // Gives the undo session the entry joins, which a swipe that took the entry away waits on to fly
-    // it back.
+    // Gives the undo session that holds the entry deleted, which a swipe that took the entry away
+    // waits on to fly it back.
     fun delete(entry: HistoryEntry): Long {
         haptics.confirm()
         return messages.delete(listOf(entry))
@@ -240,7 +239,6 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit, openSaved: String? =
                         tilesSuggested = tilesSuggested,
                         available = available,
                         session = favoriteDrag,
-                        board = board,
                     )
 
                     // The list holds an item that leaves the view while still sliding to its new place
@@ -290,9 +288,12 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit, openSaved: String? =
                                     },
                                     reorderable = section.reorderable,
                                     reordering = section.reordering,
+                                    // Refused while a finger holds a swipe, as the entries' taps are.
                                     onReorder = {
-                                        haptics.tap()
-                                        if (favoriteDrag.active) favoriteDrag.finish() else listDrag.start()
+                                        if (!magnetic.held) {
+                                            haptics.tap()
+                                            if (favoriteDrag.active) favoriteDrag.finish(settleSpec) else favoriteDrag.start()
+                                        }
                                     },
                                     modifier = animateRow(itemsMove),
                                 )
@@ -320,13 +321,7 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit, openSaved: String? =
                                 // composition as it moves and changes its look on its own motion.
                                 is HistoryItem.Row -> {
                                     val entry = item.entry
-                                    val reordering = item.favorite && favoriteDrag.active
-                                    // In hand or gliding into its place, the row is drawn apart from its
-                                    // place rather than sliding with the list.
-                                    val dragged = reordering && favoriteDrag.isMoving(entry.text)
-                                    val back = magnetic.departures.returning(entry.text) != null
-                                    val moveUp = stringResource(R.string.favorite_move_up)
-                                    val moveDown = stringResource(R.string.favorite_move_down)
+                                    val moving = animateRow(itemsMove, flyingBack = magnetic.departures.returning(entry.text) != null)
                                     EntryRow(
                                         entry = entry,
                                         listed = lists?.namesOf(entry),
@@ -335,39 +330,8 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit, openSaved: String? =
                                         count = item.count,
                                         list = magnetic,
                                         actions = actions,
-                                        modifier = if (!item.favorite) {
-                                            animateRow(itemsMove, flyingBack = back)
-                                        } else {
-                                            (if (dragged) Modifier else animateRow(itemsMove, flyingBack = back))
-                                                .zIndex(if (dragged) 1f else 0f)
-                                                .graphicsLayer { if (dragged) translationY = favoriteDrag.positionOf(entry.text)?.top ?: 0f }
-                                                // Without a finger to drag with, the order changes a row at a time.
-                                                .then(
-                                                    if (!reordering) {
-                                                        Modifier
-                                                    } else {
-                                                        Modifier.semantics {
-                                                            customActions = listOfNotNull(
-                                                                CustomAccessibilityAction(moveUp) { favoriteDrag.move(entry.text, -1); true }
-                                                                    .takeIf { item.index > 0 },
-                                                                CustomAccessibilityAction(moveDown) { favoriteDrag.move(entry.text, 1); true }
-                                                                    .takeIf { item.index < item.count - 1 },
-                                                            )
-                                                        }
-                                                    },
-                                                )
-                                        },
-                                        reorder = if (!item.favorite) {
-                                            null
-                                        } else {
-                                            RowReorder(
-                                                active = reordering,
-                                                lifted = reordering && favoriteDrag.hand == entry.text,
-                                                onDragStart = { listDrag.pickUp(entry.text) },
-                                                onDrag = { favoriteDrag.drag(Offset(0f, it)) },
-                                                onDragEnd = { favoriteDrag.drop(entry.text, settleSpec) },
-                                            )
-                                        },
+                                        modifier = if (item.favorite) listDrag.rowModifier(entry.text, item.index, item.count, moving) else moving,
+                                        reorder = if (item.favorite) listDrag.reorderOf(entry.text, settleSpec) else null,
                                     )
                                 }
                             }
@@ -461,6 +425,11 @@ private fun FavoritesHeader(
     val resize = motion.fastSpatialSpec<IntSize>()
     val enter = fadeIn(effects) + scaleIn(spatial) + expandHorizontally(resize, expandFrom = Alignment.End, clip = false)
     val exit = fadeOut(effects) + scaleOut(spatial) + shrinkHorizontally(resize, shrinkTowards = Alignment.End, clip = false)
+    // Once the favorites stop folding, as when none would be hidden any more, the fold button leaves
+    // still saying how many it hid last rather than how many it would hide now.
+    val lastHidden = remember { intArrayOf(hidden) }
+    if (foldable) SideEffect { lastHidden[0] = hidden }
+    val hiddenShown = if (foldable) hidden else lastHidden[0]
     SectionHeader(stringResource(R.string.favorites_title), modifier) {
         AnimatedVisibility(visible = foldable, enter = enter, exit = exit) {
             val turn by animateFloatAsState(
@@ -475,7 +444,7 @@ private fun FavoritesHeader(
                     label = "favorites-toggle",
                 ) { isFolded ->
                     Text(
-                        if (isFolded) pluralStringResource(R.plurals.favorites_show_more, hidden, hidden)
+                        if (isFolded) pluralStringResource(R.plurals.favorites_show_more, hiddenShown, hiddenShown)
                         else stringResource(R.string.favorites_show_less),
                         style = LocalTextStyle.current.withTabularFigures(),
                     )

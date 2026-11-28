@@ -22,7 +22,6 @@ import io.github.lcebot.ferryqr.scan.FrozenFrame
 import io.github.lcebot.ferryqr.scan.LiveAnalyzer
 import io.github.lcebot.ferryqr.scan.LiveReport
 import io.github.lcebot.ferryqr.scan.Sighting
-import io.github.lcebot.ferryqr.scan.soleRead
 import io.github.lcebot.ferryqr.ui.CameraStatus
 import io.github.lcebot.ferryqr.ui.ScannerCamera
 import kotlinx.coroutines.Dispatchers
@@ -85,8 +84,9 @@ data class Confirmation(
 
 /**
  * A code that may go straight to its app, which only an activity can start: the screen tries
- * [routing] on its way, and shows the card for [source] when no app takes the code. [id] tells it
- * from the codes routed before it, which the user may have moved on from.
+ * [routing] on its way, and shows the card for [source] when no app takes the code, a source that is
+ * tried when [routing] launches. [id] tells it from the codes routed before it, which the user may
+ * have moved on from.
  */
 class RouteEffect(
     val id: Long,
@@ -223,22 +223,13 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         }
         when (report) {
             is LiveReport.Sighted -> _sighting.value = report.sighting
-            is LiveReport.Hit -> onLiveHit(report.frame, report.codes, report.alreadyShown)
+            // A single code read is confirmed on screen before it goes on; several are offered to pick from.
+            is LiveReport.Single -> move(
+                confirmation = Confirmation(report.detection, report.frameWidth, report.frameHeight, report.wasShown),
+            )
+            is LiveReport.Several -> move(Phase.Picking(FrozenFrame(report.frame), report.codes, report.alreadyShown))
             is LiveReport.LocatedMini -> showMiniCode(report.crop, Origin.CAMERA)
         }
-    }
-
-    /** A single code read is confirmed on screen before it goes on; several are offered to pick from. */
-    private fun onLiveHit(frame: Bitmap, codes: List<Found>, alreadyShown: Set<String>) {
-        val single = codes.soleRead()
-        if (single == null) {
-            move(Phase.Picking(FrozenFrame(frame), codes, alreadyShown))
-            return
-        }
-        // The confirmation keeps only the frame's size.
-        val confirmation = Confirmation(single, frame.width, frame.height, single.text in alreadyShown)
-        frame.recycle()
-        move(confirmation = confirmation)
     }
 
     /**
@@ -307,10 +298,12 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
             // One env and one routing for both, so the way the code goes and the card shown if it goes
             // nowhere agree, and the apps are ranked and looked up once.
             val env = FerryEnv(app)
-            val source = CardSource.Read(content, origin, routed = true)
-            val (routing, built) = withContext(Dispatchers.Default) {
-                val routing = Dispatcher.plan(env, source)
-                routing to CardFactory.build(env, source, routing)
+            val (routing, source, built) = withContext(Dispatchers.Default) {
+                val routing = Dispatcher.plan(env, content, origin)
+                // The card shows only once the screen's try has failed, so content that is tried
+                // shows as tried, and the card is built for that already.
+                val source = CardSource.Read(content, origin, tried = routing.launches)
+                Triple(routing, source, CardFactory.build(env, source, routing))
             }
             // The holder takes the card at once, though the sheet shows it only once the phase
             // turns, so the sheet has it from its first frame.

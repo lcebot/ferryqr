@@ -14,12 +14,12 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Button
@@ -47,29 +47,50 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LookaheadScope
 import androidx.compose.ui.layout.Placeable
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.dp
 import io.github.lcebot.ferryqr.R
 import io.github.lcebot.ferryqr.dispatch.CardAction
 
+/** The space under each of a card's notes, which keeps the notes apart and the actions clear of them. */
+private val NOTE_GAP = 12.dp
+
 /**
- * The card's notes, the column's gap apart. A note that comes with a card built again
- * fades in while the notes make room for it, and one that leaves fades out before they close up.
- * The notes the card opens with are there from the start.
+ * The card's notes, each with [NOTE_GAP] under it, so the gap above the card's actions comes and
+ * goes with the notes; the one under the last note is left out when no [actionsBelow] follow. A
+ * note that comes with a card built again fades in while the notes make room for it, and one that
+ * leaves fades out before they close up, its gap with it. The notes the card opens with are there
+ * from the start.
  */
 @Composable
-internal fun CardNotes(notes: List<String>) {
+internal fun CardNotes(notes: List<String>, actionsBelow: Boolean) {
     val fade = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
     // Clipped, so a note fading in is uncovered as the notes grow rather than drawn over the actions.
+    // Nothing in a note has an edge of its own that the clip would cut off while they grow.
     Column(
-        Modifier.clipToBounds().animateSize(MaterialTheme.motionScheme.defaultSpatialSpec()),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        Modifier
+            .clipToBounds()
+            .animateSize(MaterialTheme.motionScheme.defaultSpatialSpec())
+            .layout { measurable, constraints ->
+                val placeable = measurable.measure(constraints)
+                val trailing = if (actionsBelow) 0 else NOTE_GAP.roundToPx()
+                val height = constraints.constrainHeight((placeable.height - trailing).coerceAtLeast(0))
+                layout(placeable.width, height) { placeable.place(0, 0) }
+            },
     ) {
-        AppearingItems(notes, keyOf = { it }, enter = fadeIn(fade), exit = fadeOut(fade)) { note, _ ->
+        AppearingItems(
+            notes,
+            keyOf = { it },
+            enter = fadeIn(fade),
+            exit = fadeOut(fade),
+            itemModifier = Modifier.padding(bottom = NOTE_GAP),
+        ) { note, _ ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     painterResource(R.drawable.ic_warning),
@@ -161,7 +182,7 @@ internal fun CardActions(actions: List<CardAction>, onAction: (CardAction) -> Un
     val enter = fadeIn(fade) + scaleIn(scale, initialScale = APPEARING_SCALE)
     val exit = fadeOut(fade) + scaleOut(scale, targetScale = APPEARING_SCALE)
     // A layout of its own around the scope, so the buttons move relative to the actions, and the
-    // gap above them, which moves on its own spring, does not set them chasing it.
+    // notes above them, which resize on their own spring, do not set them chasing it.
     Box(modifier.fillMaxWidth()) {
         LookaheadScope {
             val moving = Modifier.animateBounds(this, boundsTransform = bounds)

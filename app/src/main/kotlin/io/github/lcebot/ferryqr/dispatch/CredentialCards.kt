@@ -29,23 +29,23 @@ private const val OTP_ALGORITHM = "SHA1"
  * [PASSKEY_EXPIRY_MS], by the time the code says it was made or else by when it was scanned, has
  * most likely ended, which the card says, and copying it then comes first. The passkey managers are
  * those [routing] found; the card says none took the request when there are none, or when the one
- * there is was tried before the card showed. Among several, the card offers them.
+ * there is was [tried] before the card showed. Among several, the card offers them.
  */
-internal fun Cards.passkey(context: Context, payload: FidoPayload, scannedAt: Long, routing: Routing): CardBody {
+internal fun Cards.passkey(context: Context, payload: FidoPayload, scannedAt: Long, tried: Boolean, routing: Routing): CardBody {
     val now = System.currentTimeMillis()
     val created = PasskeyQr.createdAt(payload.raw)?.times(1000)?.takeIf { it <= now } ?: scannedAt
     val expired = now - created > PASSKEY_EXPIRY_MS
     val managers = routing.apps
     val use = appsAction(R.string.use_passkey, R.drawable.ic_key, managers, ActionResult.Handoff, opens = true)
     val notes = listOfNotNull(
-        context.getString(R.string.fido_unhandled).takeIf { managers.isEmpty() || routing.launches },
+        context.getString(R.string.fido_unhandled).takeIf { managers.isEmpty() || tried },
         context.getString(
             R.string.passkey_expired,
             DateUtils.getRelativeTimeSpanString(created, now, DateUtils.MINUTE_IN_MILLIS),
         ).takeIf { expired },
     )
     val copy = copyAction(payload.raw, payload.sensitiveKind != null)
-    return CardBody(body = payload.raw, notes = notes, actions = if (expired) listOf(copy, use) else listOf(use, copy))
+    return CardBody(body = payload.raw, notes = notes, actions = if (expired) listOfNotNull(copy, use) else listOfNotNull(use, copy))
 }
 
 /**
@@ -99,14 +99,14 @@ internal fun Cards.otp(env: FerryEnv, payload: OtpPayload, origin: Origin): Card
 /**
  * An eSIM activation code, led by its server when it names one, with the code below. The LPA apps
  * are those [routing] found; the card says the code was not taken when none takes it, or when the
- * one that does was tried before the card showed. Otherwise it offers to try.
+ * one that does was [tried] before the card showed. Otherwise it offers to try.
  */
-internal fun Cards.esim(env: FerryEnv, payload: EsimPayload, names: ContentNames, routing: Routing): CardBody {
+internal fun Cards.esim(env: FerryEnv, payload: EsimPayload, names: ContentNames, tried: Boolean, routing: Routing): CardBody {
     val lpas = routing.apps
     return CardBody(
         body = payload.raw.takeIf { names.carried.name != null },
-        notes = listOfNotNull(env.context.getString(R.string.esim_unhandled).takeIf { lpas.isEmpty() || routing.launches }),
-        actions = listOf(
+        notes = listOfNotNull(env.context.getString(R.string.esim_unhandled).takeIf { lpas.isEmpty() || tried }),
+        actions = listOfNotNull(
             appsAction(R.string.add_esim, R.drawable.ic_sim_card, lpas, ActionResult.Handoff),
             copyAction(payload.raw, payload.sensitiveKind != null),
             appsAction(R.string.open_sim_settings, R.drawable.ic_settings, env.apps(Intents.simSettings()), ActionResult.Done),
@@ -115,11 +115,11 @@ internal fun Cards.esim(env: FerryEnv, payload: EsimPayload, names: ContentNames
 }
 
 /**
- * A Wi-Fi Easy Connect code. Only one that [routing] has already offered to the system by the time its
- * card shows makes the card say the system could not start it.
+ * A Wi-Fi Easy Connect code. Only one already [tried] with the system by the time its card shows
+ * makes the card say the system could not start it.
  */
-internal fun Cards.dpp(context: Context, payload: DppPayload, routing: Routing): CardBody = CardBody(
-    notes = listOfNotNull(context.getString(R.string.dpp_unsupported).takeIf { routing.launches }),
+internal fun Cards.dpp(context: Context, payload: DppPayload, tried: Boolean): CardBody = CardBody(
+    notes = listOfNotNull(context.getString(R.string.dpp_unsupported).takeIf { tried }),
     actions = listOf(
         CardAction(R.string.connect, R.drawable.ic_wifi) {
             if (Launch.dpp(it, payload.raw)) ActionResult.Handoff else ActionResult.Unavailable

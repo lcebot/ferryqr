@@ -15,13 +15,10 @@ fun codesIn(frame: Bitmap, zxing: ZxingEngine, wechat: WeChatEngine): List<Found
     val found = zxing.read(frame).mergedWith(wechat.decode(frame))
     val survey = wechat.survey(frame, Look.THOROUGH)
     val known = found + survey.read
+    val regions = StillRegions(frame)
     val deep = survey.regions
         .filter { region -> known.none { region.contains(it.bounds.centerX().toInt(), it.bounds.centerY().toInt()) } }
-        .flatMap { region ->
-            val padded = region.paddedWithin(frame.width, frame.height)
-            frame.regionCrop(padded, enlarged = true)?.use { zxing.readRegion(it) }.orEmpty()
-                .ifEmpty { frame.regionCrop(padded, enlarged = false)?.use { wechat.decode(it) }.orEmpty() }
-        }
+        .flatMap { region -> regions.deepRead(region, zxing, wechat) { true } }
     val detections = found.mergedWith(survey.read).mergedWith(deep)
     return detections.map(Found::Read) + survey.located.map { it.locatedIn(frame.width, frame.height) }
 }

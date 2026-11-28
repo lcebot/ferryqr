@@ -19,10 +19,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntSize
 import kotlin.math.max
+import kotlin.math.min
 
 /**
  * How what is drawn over the camera's picture looks, live or frozen. The picture may be light or
@@ -55,21 +57,25 @@ internal object CameraOverlayStyle {
 }
 
 /**
- * How a picture of [frame] pixels shows in a view of [view] pixels that it fills, cut evenly on both
- * sides where it overflows: the viewfinder shows the camera's picture so, and ContentScale.Crop with
- * centred alignment a frozen frame. Maps the picture's pixels onto the view's.
+ * How a picture of [frame] pixels shows centred at [scale] in a view of [view] pixels, which an
+ * image drawn with [contentScale] and centred alignment matches. Maps the picture's pixels onto the
+ * view's, so the image and the marks over it agree.
  */
-internal class CenterCrop(frame: IntSize, private val view: Size) {
-    private val scale = max(view.width / frame.width, view.height / frame.height)
-    private val dx = (view.width - frame.width * scale) / 2f
-    private val dy = (view.height - frame.height * scale) / 2f
+internal sealed interface CenteredPicture {
+    val frame: IntSize
+    val view: Size
+    val scale: Float
+    val contentScale: ContentScale
 
-    fun toView(x: Float, y: Float): Offset = Offset(x * scale + dx, y * scale + dy)
+    fun toView(x: Float, y: Float): Offset = Offset(
+        x * scale + (view.width - frame.width * scale) / 2f,
+        y * scale + (view.height - frame.height * scale) / 2f,
+    )
 
     /**
      * [toView], kept [margin] in from the view's edges, so a mark that reaches [margin] from its
-     * centre stays whole in view over a code near a cropped edge. A code's marker is placed so live
-     * and frozen alike, so it keeps its place as the frame freezes.
+     * centre stays whole in view over a code near an edge. A code's marker is placed so live and
+     * frozen alike, so it keeps its place as the frame freezes.
      */
     fun toViewWithin(x: Float, y: Float, margin: Float): Offset {
         val at = toView(x, y)
@@ -80,6 +86,25 @@ internal class CenterCrop(frame: IntSize, private val view: Size) {
     }
 
     fun toView(left: Float, top: Float, right: Float, bottom: Float): Rect = Rect(toView(left, top), toView(right, bottom))
+}
+
+/**
+ * The picture fills the view, cut evenly on both sides where it overflows: the viewfinder shows the
+ * camera's picture so, and the picker a frozen camera frame.
+ */
+internal class CenterCrop(override val frame: IntSize, override val view: Size) : CenteredPicture {
+    override val scale = max(view.width / frame.width, view.height / frame.height)
+    override val contentScale: ContentScale get() = ContentScale.Crop
+}
+
+/**
+ * The picture shows whole, with even bars on both sides where it falls short of the view: the
+ * picker shows an image so, which may be a long screenshot or a wide photo whose codes a crop
+ * would cut off.
+ */
+internal class CenterFit(override val frame: IntSize, override val view: Size) : CenteredPicture {
+    override val scale = min(view.width / frame.width, view.height / frame.height)
+    override val contentScale: ContentScale get() = ContentScale.Fit
 }
 
 /**

@@ -37,6 +37,8 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -76,7 +78,7 @@ private fun FerryEntry(onOpen: () -> Unit, shape: Shape) {
             }
         },
         shapes = ListItemDefaults.shapes(shape = shape),
-        colors = settingColors(),
+        colors = segmentColors(),
         contentPadding = SETTING_ROW_PADDING,
         // Deliberately centred, as the switch rows are, against the list's rule that top-aligns the
         // icons of a row three lines tall, which a long summary or a large font makes this one.
@@ -145,7 +147,7 @@ private fun FavoriteSettings() {
         row { shape ->
             SegmentedListItem(
                 shapes = ListItemDefaults.shapes(shape = shape),
-                colors = settingColors(),
+                colors = segmentColors(),
                 contentPadding = SETTING_ROW_PADDING,
                 supportingContent = {
                     // The buttons keep the space from the title that controls keep from a description.
@@ -181,21 +183,24 @@ private fun FavoriteSettings() {
         row { shape ->
             SegmentedListItem(
                 shapes = ListItemDefaults.shapes(shape = shape),
-                colors = settingColors(),
+                colors = segmentColors(),
                 contentPadding = SETTING_ROW_PADDING,
                 supportingContent = {
-                    // The slider runs from 0 to 1, a stop for each value between the ends. While held, its
-                    // value indicator shows the value above the handle: a pill in the inverse surface
-                    // colours with the value centred in it, padded as Material's own slider label is.
+                    // The slider runs over the row counts, a stop for each count between the ends. While
+                    // held, its value indicator shows the value above the handle: a pill in the inverse
+                    // surface colours with the value centred in it, padded as Material's own slider
+                    // label is.
                     val first = AppSettings.FOLDED_ROWS.first
-                    val span = AppSettings.FOLDED_ROWS.last - first
-                    val slider = remember { SliderState(value = (rows - first).toFloat() / span, steps = span - 1) }
+                    val last = AppSettings.FOLDED_ROWS.last
+                    val slider = remember {
+                        SliderState(value = rows.toFloat(), steps = last - first - 1, valueRange = first.toFloat()..last.toFloat())
+                    }
                     val interactions = remember { MutableInteractionSource() }
                     Slider(
                         state = slider,
                         onValueChange = { value ->
                             slider.value = value
-                            val picked = first + (value * span).roundToInt()
+                            val picked = value.roundToInt()
                             if (picked != rows) {
                                 haptics.step()
                                 settings.foldedRows.value = picked
@@ -225,7 +230,10 @@ private fun FavoriteSettings() {
                                 SliderDefaults.Thumb(interactionSource = interactions)
                             }
                         },
-                        modifier = Modifier.padding(top = SETTING_CONTROL_GAP),
+                        // The count itself rather than the share of the track a slider is otherwise read as.
+                        modifier = Modifier
+                            .padding(top = SETTING_CONTROL_GAP)
+                            .semantics { stateDescription = rows.toString() },
                     )
                 },
             ) {
@@ -258,7 +266,7 @@ private fun DisplaySettings() {
         row { shape ->
             SegmentedListItem(
                 shapes = ListItemDefaults.shapes(shape = shape),
-                colors = settingColors(),
+                colors = segmentColors(),
                 contentPadding = SETTING_ROW_PADDING,
                 supportingContent = {
                     Column(verticalArrangement = Arrangement.spacedBy(SETTING_CONTROL_GAP)) {
@@ -315,8 +323,8 @@ private fun ChoiceDescription(@StringRes description: Int) {
 private fun CreateSettings() {
     val context = LocalContext.current
     val haptics = rememberHaptics()
-    val setting = remember { AppSettings.of(context).rememberFormat }
-    val keepFormat by setting.flow.collectAsStateWithLifecycle()
+    val settings = remember { AppSettings.of(context) }
+    val keepFormat by settings.rememberFormat.flow.collectAsStateWithLifecycle()
     SettingsSection(R.string.generate_title) {
         row { shape ->
             SwitchItem(
@@ -326,7 +334,10 @@ private fun CreateSettings() {
                 shape = shape,
                 onChange = { on ->
                     haptics.toggle(on)
-                    setting.value = on
+                    settings.rememberFormat.value = on
+                    // Picks are recorded only while the setting is on, so turning it on again starts
+                    // from the automatic choice rather than a pick from long ago.
+                    if (!on) settings.lastFormat.value = null
                 },
             )
         }

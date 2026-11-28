@@ -6,9 +6,11 @@ import android.content.res.Configuration
 import android.os.LocaleList
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 
 /**
@@ -20,10 +22,18 @@ import kotlinx.coroutines.flow.stateIn
  * passing in its own language would be heard only once made again, and would show the old words
  * until then.
  */
-internal fun Application.languages(scope: CoroutineScope): StateFlow<LocaleList> = callbackFlow<LocaleList> {
+internal fun Application.languages(scope: CoroutineScope): StateFlow<LocaleList> =
+    configurationChanges().map { it.locales }.stateIn(scope, SharingStarted.Eagerly, resources.configuration.locales)
+
+/**
+ * Each change to the app's configuration, as the application hears of it, with its resources
+ * already changed to match, as they are when the wallpaper gives the system new accent colours.
+ * Each is a copy, so it stays as it was however long it waits to be collected.
+ */
+internal fun Application.configurationChanges(): Flow<Configuration> = callbackFlow<Configuration> {
     val changes = object : ComponentCallbacks {
         override fun onConfigurationChanged(newConfig: Configuration) {
-            trySend(newConfig.locales)
+            trySend(Configuration(newConfig))
         }
 
         @Suppress("OVERRIDE_DEPRECATION")
@@ -31,4 +41,4 @@ internal fun Application.languages(scope: CoroutineScope): StateFlow<LocaleList>
     }
     registerComponentCallbacks(changes)
     awaitClose { unregisterComponentCallbacks(changes) }
-}.stateIn(scope, SharingStarted.Eagerly, resources.configuration.locales)
+}

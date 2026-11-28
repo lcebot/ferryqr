@@ -134,7 +134,7 @@ private val ROUNDING_STEPS = (OUTER_CORNER - INNER_CORNER) / 0.5.dp
 
 /**
  * How far [corner] rounds, from 0 to 1, in steps that move the corner by half a dp, which is as
- * fine as a corner shows. Composition reads only this, so a row or tile builds its shape again a
+ * fine as a corner shows. A row or tile's shape reads only this, so it makes its outline again a
  * few dozen times over a whole pull rather than on every frame of the finger.
  */
 @Composable

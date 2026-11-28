@@ -4,7 +4,6 @@ package io.github.lcebot.ferryqr.ui
 
 import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -159,17 +158,13 @@ fun ResultCardContent(
         }
         card.sections.forEach { CardSectionView(it) }
         // A card built again as an app becomes ready can gain or lose notes and change its actions.
-        // Both are one item of the column, so the gap between them comes and goes with the notes
-        // rather than staying behind while they are gone, and none trails a card without actions.
+        // Both are one item of the column, and each note carries the gap under it, so the gap above
+        // the actions comes and goes with the notes, leaving with the last one as it fades rather
+        // than before.
         if (card.notes.isNotEmpty() || card.actions.isNotEmpty()) {
             Column {
-                CardNotes(card.notes)
-                val gap by animateDpAsState(
-                    if (card.notes.isNotEmpty() && card.actions.isNotEmpty()) 16.dp else 4.dp,
-                    MaterialTheme.motionScheme.defaultSpatialSpec(),
-                    label = "notes-gap",
-                )
-                CardActions(card.actions, onAction, Modifier.padding(top = gap))
+                CardNotes(card.notes, actionsBelow = card.actions.isNotEmpty())
+                CardActions(card.actions, onAction, Modifier.padding(top = 4.dp))
             }
         }
     }

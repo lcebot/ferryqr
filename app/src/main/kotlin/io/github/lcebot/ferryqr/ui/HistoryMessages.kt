@@ -15,7 +15,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.lcebot.ferryqr.HistoryViewModel
 import io.github.lcebot.ferryqr.R
-import io.github.lcebot.ferryqr.UndoSession
+import io.github.lcebot.ferryqr.UndoState
 import io.github.lcebot.ferryqr.history.HistoryEntry
 
 /** What the history page tells in its snackbar: a message, or the offer to undo deletions. */
@@ -35,7 +35,7 @@ internal class HistoryMessages(private val vm: HistoryViewModel) {
 
     /**
      * Deletes [entries], and the offer to undo them takes the place of a message still to show.
-     * Returns the id of the undo session they join.
+     * Returns the id of the undo session that holds them, or 0 when none does.
      */
     fun delete(entries: List<HistoryEntry>): Long {
         note = null
@@ -43,18 +43,17 @@ internal class HistoryMessages(private val vm: HistoryViewModel) {
     }
 
     /**
-     * Shows the message waiting, or else the offer to undo [undo], until it is gone. Undoing calls
-     * [onUndo]; an offer closed otherwise lets the deletions go.
+     * Shows the message waiting, or else the offer to undo while [undo] is active, until it is gone.
+     * Undoing calls [onUndo]; an offer closed otherwise lets the deletions go.
      */
-    suspend fun present(snackbar: SnackbarHostState, context: Context, undo: UndoSession?, onUndo: () -> Unit) {
+    suspend fun present(snackbar: SnackbarHostState, context: Context, undo: UndoState, onUndo: () -> Unit) {
         val shown = note
         if (shown != null) {
             snackbar.showLatest(context.getString(shown.text))
             note = null
             return
         }
-        val session = undo ?: return
-        val count = session.entries.size
+        val count = (undo as? UndoState.Active ?: return).count
         val result = snackbar.showLatest(
             message = if (count == 1) {
                 context.getString(R.string.history_deleted)
@@ -74,23 +73,19 @@ internal class HistoryMessages(private val vm: HistoryViewModel) {
  * since the chance to undo last passed, and a page composed again offers it again. A message takes
  * its place while it shows, and the offer comes back once the message has gone. The offer stays
  * until it is acted on or closed, as a snackbar with an action does; a newer offer or message
- * cancels the one showing. Undoing hands [list] the entries it brings back, in the order they were
- * deleted, to fly back, and a session whose deletions the view model lets go lets [list] drop the
- * swipes it kept for them.
+ * cancels the one showing.
  */
 @Composable
-internal fun rememberHistoryMessages(vm: HistoryViewModel, snackbar: SnackbarHostState, list: MagneticList): HistoryMessages {
+internal fun rememberHistoryMessages(vm: HistoryViewModel, snackbar: SnackbarHostState): HistoryMessages {
     val context = LocalContext.current
     val haptics = rememberHaptics()
     val undo by vm.undo.collectAsStateWithLifecycle()
-    val dropped by vm.dropped.collectAsStateWithLifecycle()
     val messages = remember(vm) { HistoryMessages(vm) }
-    LaunchedEffect(messages, messages.waiting, undo, list) {
+    LaunchedEffect(messages, messages.waiting, undo) {
         messages.present(snackbar, context, undo) {
             haptics.tap()
-            list.departures.undone(vm.undoDeletes().map { it.text })
+            vm.undoDeletes()
         }
     }
-    LaunchedEffect(list, dropped) { list.departures.sessionEnded(dropped) }
     return messages
 }

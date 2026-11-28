@@ -5,6 +5,7 @@ package io.github.lcebot.ferryqr.ui
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.AnimationVector
+import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.TwoWayConverter
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.foundation.gestures.scrollBy
@@ -19,6 +20,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -30,9 +32,16 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
+import io.github.lcebot.ferryqr.R
 import kotlin.math.min
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -78,6 +87,12 @@ internal class DropZone<T, V : AnimationVector>(converter: TwoWayConverter<T, V>
 
     private val loop = FollowerLoop { listOf(place) }
 
+    /**
+     * How many times the zone was asked to start afresh, which [follow] watches together with the
+     * landing place, so a fresh start is seen even when the place it starts in is the last one.
+     */
+    private var restarts by mutableIntStateOf(0)
+
     /** Where the zone is drawn, or null before it has been put anywhere. */
     val drawnAt: T? get() = place.takeIf { it.placed }?.value?.value
 
@@ -88,16 +103,26 @@ internal class DropZone<T, V : AnimationVector>(converter: TwoWayConverter<T, V>
     }
 
     /**
-     * Moves the zone to each landing place [target] gives, on [move], until cancelled. Appearing, the
-     * zone starts in its place; still in view, it glides to the next one, as the items around it
-     * slide to theirs.
+     * Has the zone start in the next landing place it is given rather than glide there, for a new
+     * favorite picked up, whose place has nothing to do with the last one's.
+     */
+    fun restart() {
+        restarts++
+    }
+
+    /**
+     * Moves the zone to each landing place [target] gives, on [move], until cancelled. Appearing,
+     * started afresh or followed anew, the zone starts in its place; still in view, it glides to the
+     * next one, as the items around it slide to theirs.
      */
     suspend fun follow(target: () -> T?, move: () -> AnimationSpec<T>) {
         coroutineScope {
             launch { loop.run() }
-            snapshotFlow(target).collect { to ->
+            var started: Int? = null
+            snapshotFlow { restarts to target() }.collect { (restart, to) ->
                 if (to == null) return@collect
-                if (alpha.value == 0f) place.unplace()
+                if (alpha.value == 0f || restart != started) place.unplace()
+                started = restart
                 loop.moveTo(place, to, move())
             }
         }
@@ -190,20 +215,20 @@ internal fun ReorderAutoScroll(listState: LazyListState, session: FavoriteDragSe
 
 
 /**
- * The favorites moved as rows of the list, each [rowKey] in the list, right below the list item
- * [headerKey], their title, while [session] has the list's mode on. The row in hand is drawn apart
- * from its place by as far as the finger took it, and passes a neighbour once its middle crosses the
- * neighbour's. It sets its dragged look down as the finger lifts and stays above its neighbours only
- * until it lands, so letting go answers at once. Its slot, where it will land, shows the [zone] the
- * tiles show for a tile in hand, once the row has moved, and the zone fades as the row settles into it.
+ * The favorites moved as rows of the list whose rows [items] keys, while [session] has the list's
+ * mode on. The row in hand is drawn apart from its place by as far as the finger took it, and passes
+ * a neighbour once its middle crosses the neighbour's. It sets its dragged look down as the finger
+ * lifts and stays above its neighbours only until it lands, so letting go answers at once. Its slot,
+ * where it will land, shows the [zone] the tiles show for a tile in hand, once the row has moved,
+ * and the zone fades as the row settles into it. Each favorite row takes its drawing from
+ * [rowModifier] and its part in reordering from [reorderOf].
  */
 @Stable
 internal class ListDragLayout(
     private val listState: LazyListState,
     private val session: FavoriteDragSession,
     private val haptics: Haptics,
-    private val rowKey: (String) -> Any,
-    private val headerKey: Any,
+    private val items: HistoryItems,
 ) : FavoriteDragLayout {
     /**
      * Where the slot of the row in hand is, in a measure of its own that moves by the distance its
@@ -218,33 +243,52 @@ internal class ListDragLayout(
     /** Whether the zone shows: once the row in hand has moved, until the finger lets it go. */
     val zoneShown: Boolean get() = session.active && session.zoneShown(this)
 
-    /**
-     * Where the first favorite is among the list's items, one past the title as it was last seen
-     * laid out, or -1 before it has been. Nothing above the favorites changes while they are
-     * reordered, so the place holds while the title is scrolled out of view.
-     */
-    private var firstRow = -1
-
     /** The row of the favorite [text] among [this], laid out in view, or null. */
     private fun List<LazyListItemInfo>.rowOf(text: String): LazyListItemInfo? {
-        val key = rowKey(text)
+        val key = items.rowKey(text)
         return firstOrNull { it.key == key }
     }
 
-    /** Takes the place of the favorites from the title, where it is laid out in view. */
-    private fun findFirstRow(rows: List<LazyListItemInfo>) {
-        rows.firstOrNull { it.key == headerKey }?.let { firstRow = it.index + 1 }
+    /**
+     * How the row of the favorite [key], at [index] of [count] favorites, is drawn: in hand or
+     * gliding into its place, it is drawn apart from its place, above its neighbours, rather than
+     * sliding with the list on [moving]. That follows whether it moves rather than whether the mode
+     * is on, so a row still gliding as the mode ends lands rather than jumping to its slot. While the
+     * mode is on, screen readers, which have no finger to drag with, move it a place at a time.
+     */
+    @Composable
+    fun rowModifier(key: String, index: Int, count: Int, moving: Modifier): Modifier {
+        val dragged = session.isMoving(key)
+        val moveUp = stringResource(R.string.favorite_move_up)
+        val moveDown = stringResource(R.string.favorite_move_down)
+        return (if (dragged) Modifier else moving)
+            .zIndex(if (dragged) 1f else 0f)
+            .graphicsLayer { if (dragged) translationY = session.positionOf(key)?.top ?: 0f }
+            .then(
+                if (!session.active) {
+                    Modifier
+                } else {
+                    Modifier.semantics {
+                        customActions = listOfNotNull(
+                            CustomAccessibilityAction(moveUp) { session.move(key, -1); true }.takeIf { index > 0 },
+                            CustomAccessibilityAction(moveDown) { session.move(key, 1); true }.takeIf { index < count - 1 },
+                        )
+                    }
+                },
+            )
     }
 
-    /** Turns on the list's mode for moving the favorites. */
-    fun start() {
-        firstRow = -1
-        findFirstRow(listState.layoutInfo.visibleItemsInfo)
-        session.start()
-    }
+    /** How the row of the favorite [key] takes part in reordering, a row let go gliding into its place on [settleSpec]. */
+    fun reorderOf(key: String, settleSpec: FiniteAnimationSpec<Rect>): RowReorder = RowReorder(
+        active = session.active,
+        lifted = session.active && session.hand == key,
+        onDragStart = { pickUp(key) },
+        onDrag = { session.drag(Offset(0f, it)) },
+        onDragEnd = { session.drop(key, settleSpec) },
+    )
 
     /** Picks up the row of [text], or says it is refused, as [FavoriteDragSession.pickUp] does. */
-    fun pickUp(text: String): Boolean {
+    private fun pickUp(text: String): Boolean {
         if (!session.pickUp(text, this)) return false
         haptics.step()
         return true
@@ -252,6 +296,9 @@ internal class ListDragLayout(
 
     /** A row is drawn apart from its place in the list, so its place is where it is drawn from. */
     override fun place(key: String, order: List<String>): Rect = Rect.Zero
+
+    /** A row not in hand is drawn by the list, which keeps where to itself. */
+    override fun drawnAt(key: String): Rect? = null
 
     override fun pickedUp(key: String, fresh: Boolean) {
         // A new row's slot is measured from where the zone stands, so it does not glide over from the
@@ -268,7 +315,7 @@ internal class ListDragLayout(
         val rows = listState.layoutInfo.visibleItemsInfo
         val row = rows.rowOf(key) ?: return null
         val index = order.indexOf(key)
-        findFirstRow(rows)
+        val firstRow = items.firstFavoriteRow
         // Until the list is laid out again after a move, its positions are the old ones, and would
         // move the row straight back.
         if (firstRow < 0 || row.index != firstRow + index) return null

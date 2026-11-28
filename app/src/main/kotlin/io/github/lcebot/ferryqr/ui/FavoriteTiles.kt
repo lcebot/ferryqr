@@ -2,10 +2,7 @@
 
 package io.github.lcebot.ferryqr.ui
 
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.FiniteAnimationSpec
-import androidx.compose.animation.core.VectorConverter
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.calculateEndPadding
@@ -16,17 +13,13 @@ import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateMapOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -37,11 +30,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.layout.Measurable
-import androidx.compose.ui.layout.MeasurePolicy
-import androidx.compose.ui.layout.MeasureResult
-import androidx.compose.ui.layout.MeasureScope
-import androidx.compose.ui.layout.Placeable
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
@@ -50,17 +39,12 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import io.github.lcebot.ferryqr.R
 import io.github.lcebot.ferryqr.dispatch.ContentNames
 import io.github.lcebot.ferryqr.history.HistoryEntry
-import kotlin.math.max
-import kotlin.math.roundToInt
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.launch
 
 /**
  * The list item's own space between its leading content and its text. A tile is laid out as a
@@ -87,135 +71,6 @@ private val FLY_MARGIN = 48.dp
 
 /** The group the tiles form for a swipe. */
 internal const val TILES_GROUP = "favorites:tiles"
-
-/**
- * How far a tile has come into view: its opacity changes on [effects] and its scale on [spatial],
- * as Material motion separates what changes how a thing looks from what changes its size.
- */
-private class TileShow(visible: Boolean) {
-    val alpha = Animatable(if (visible) 1f else 0f)
-    val scale = Animatable(if (visible) 1f else HIDDEN_SCALE)
-
-    suspend fun show(visible: Boolean, effects: FiniteAnimationSpec<Float>, spatial: FiniteAnimationSpec<Float>) = coroutineScope {
-        launch { alpha.animateTo(if (visible) 1f else 0f, effects) }
-        launch { scale.animateTo(if (visible) 1f else HIDDEN_SCALE, spatial) }
-    }
-
-    suspend fun snap(visible: Boolean) {
-        alpha.snapTo(if (visible) 1f else 0f)
-        scale.snapTo(if (visible) 1f else HIDDEN_SCALE)
-    }
-}
-
-/**
- * One tile, kept from when it first shows until it has left: the [entry] it was last listed as, so
- * one leaving still shows it, how far it has come into view, its [swipe], and where it is drawn.
- */
-private class TileRecord(var entry: HistoryEntry, visible: Boolean, val swipe: EntrySwipe) {
-    val key: String = entry.text
-    val show = TileShow(visible)
-
-    /**
-     * Where the tile in its place is drawn, and how wide, while it moves to a new place, whose width
-     * can differ as rows share out what they have left. The tiles are laid out by hand, so each
-     * follows its place from where it is drawn, as a lazy list's items do, rather than from where a
-     * separate pass of the layout might put it. The layout only reads where it is drawn, and the
-     * board moves it, springing on from where it is and as fast as it moves when its place changes
-     * again on the way.
-     */
-    val motion = SpringFollower(Animatable(Rect.Zero, Rect.VectorConverter))
-
-    /** Where the tile was last placed in its place, where it fades out once it leaves. */
-    var lastRect: Rect? = null
-
-    /** Where the tile is drawn while it follows its place, or null while it has none to follow. */
-    val drawnAt: Rect? get() = motion.takeIf { it.placed }?.value?.value
-}
-
-/** A tile as it is composed: its [record], and its [entry] as listed, or as last listed while it is [gone]. */
-private class ShownTile(val entry: HistoryEntry, val record: TileRecord, val gone: Boolean)
-
-/**
- * The tiles of the favorites, each with its [TileRecord] from when it first shows until it has
- * left: faded out, or flown off and let go once undoing can no longer bring it back. Only measuring
- * tells where the tiles and the drop zone go, since it alone knows how tall their rows come out. It
- * leaves those places here as [targets] and [zoneTarget], and [follow] and the [zone] move what is
- * drawn toward them, so measuring starts nothing itself.
- */
-@Stable
-private class TileBoardState(private val list: MagneticList) {
-    private val records = mutableStateMapOf<String, TileRecord>()
-
-    /** Records made for tiles composed for the first time, until that composition is kept. */
-    private val made = HashMap<String, TileRecord>()
-
-    /** Whether the first tiles have been kept. Tiles there from the start are simply there; those that come later grow and fade in. */
-    private var started = false
-
-    /** Where each tile in its place goes, as measuring last found. */
-    var targets by mutableStateOf<Map<String, Rect>>(emptyMap())
-
-    /** Where the tile last picked up will land, as measuring last found, or null once it is neither in hand nor gliding into its place. */
-    var zoneTarget by mutableStateOf<Rect?>(null)
-
-    /** Marks where the tile in hand will land. */
-    val zone = DropZone(Rect.VectorConverter, Rect.Zero)
-
-    private val loop = FollowerLoop { records.values.map { it.motion } }
-
-    /**
-     * The tiles to compose: those of [present] in their order, then those still leaving. A tile
-     * there from the start is in view at once where [visible] says it is.
-     */
-    fun tiles(present: List<HistoryEntry>, visible: (String) -> Boolean): List<ShownTile> {
-        val listed = present.mapTo(HashSet()) { it.text }
-        val shown = present.map { entry ->
-            val record = records[entry.text] ?: made.getOrPut(entry.text) {
-                TileRecord(entry, !started && visible(entry.text), list.departures.returning(entry.text) ?: EntrySwipe())
-            }
-            ShownTile(entry, record, gone = false)
-        }
-        val leaving = records.values.filter { it.key !in listed }.map { ShownTile(it.entry, it, gone = true) }
-        return shown + leaving
-    }
-
-    /** Keeps the records of [tiles] once the composition they were composed in is kept. */
-    fun keep(tiles: List<ShownTile>) {
-        started = true
-        made.clear()
-        tiles.forEach { tile ->
-            if (tile.gone) return@forEach
-            val record = tile.record
-            record.entry = tile.entry
-            if (records[record.key] !== record) records[record.key] = record
-        }
-    }
-
-    /** Lets go of [record], of a tile that has left; tiles leave only this way. */
-    fun forget(record: TileRecord) {
-        if (records[record.key] === record) records.remove(record.key)
-    }
-
-    /** Moves the tiles drawn toward the places measuring leaves, on [move], until cancelled. */
-    suspend fun follow(move: () -> AnimationSpec<Rect>) {
-        coroutineScope {
-            launch { loop.run() }
-            snapshotFlow { targets }.collect { settled ->
-                // A tile in hand or fading out has no place to follow, so one set down starts afresh in its place.
-                records.values.forEach { if (it.key !in settled) it.motion.unplace() }
-                settled.forEach { (tile, place) -> records[tile]?.let { loop.moveTo(it.motion, place, move()) } }
-            }
-        }
-    }
-}
-
-/** Whether [tile] is in view: one in hand or gliding into its place, or one in a row shown, and never one [gone]. */
-private fun tileVisible(tile: String, gone: Boolean, session: FavoriteDragSession, arrangement: TileArrangement, rowsShown: Int): Boolean {
-    if (gone) return false
-    if (session.isMoving(tile)) return true
-    val spot = arrangement.byKey[tile] ?: return false
-    return spot.row < rowsShown
-}
 
 /**
  * How far a tile at [spot] swiped toward [side] travels to leave past the edge of the favorites,
@@ -251,18 +106,18 @@ internal fun FavoriteTiles(
     onLift: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val state = remember(list) { TileBoardState(list) }
     val motion = MaterialTheme.motionScheme
     val heightSpec = motion.defaultSpatialSpec<Size>()
     val move by rememberUpdatedState(motion.defaultSpatialSpec<Rect>())
     // Where each tile is in the order, for the actions that move it a place at a time.
     val places = remember(inputs.keys) { inputs.keys.withIndex().associate { (index, key) -> key to index } }
     val present = remember(inputs.keys, favorites) { inputs.keys.mapNotNull { favorites[it] } }
-    val tiles = state.tiles(present) { tileVisible(it, gone = false, session, arrangement, rowsShown) }
-    SideEffect { state.keep(tiles) }
+    val tiles = board.tiles(present) { tileVisible(it, gone = false, session, arrangement, rowsShown) }
+    SideEffect { board.composed(tiles, inputs, arrangement, rowsShown) }
+    DisposableEffect(board) { onDispose { board.left() } }
 
-    FollowDropZone(state.zone, shown = session.zoneShown(board)) { state.zoneTarget }
-    LaunchedEffect(state) { state.follow { move } }
+    FollowDropZone(board.zone, shown = session.zoneShown(board)) { board.zoneTarget }
+    LaunchedEffect(board) { board.follow { move } }
 
     Layout(
         content = {
@@ -273,7 +128,6 @@ internal fun FavoriteTiles(
                         record = tile.record,
                         entry = tile.entry,
                         gone = tile.gone,
-                        state = state,
                         board = board,
                         session = session,
                         settleSpec = settleSpec,
@@ -289,12 +143,19 @@ internal fun FavoriteTiles(
                     )
                 }
             }
-            Box(Modifier.dropZone(state.zone) { size.toRect() })
+            Box(Modifier.dropZone(board.zone) { size.toRect() })
         },
         // The list moves the rows below along with the tiles as they fold and unfold, bringing rows
-        // into view and out of it as a scroll would, rather than all at once.
-        modifier = modifier.animateSize(heightSpec),
-        measurePolicy = TileMeasurePolicy(tiles, arrangement, inputs, rowsShown, board, session, state),
+        // into view and out of it as a scroll would, rather than all at once. The board learns how
+        // much of the tiles that shows, which a tile at rest is cut off at.
+        modifier = modifier
+            .layout { measurable, constraints ->
+                val placeable = measurable.measure(constraints)
+                board.shownHeight = placeable.height
+                layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+            }
+            .animateSize(heightSpec),
+        measurePolicy = { measurables, constraints -> board.measure(this, measurables, constraints, tiles) },
     )
 }
 
@@ -308,7 +169,6 @@ private fun TileSlot(
     record: TileRecord,
     entry: HistoryEntry,
     gone: Boolean,
-    state: TileBoardState,
     board: TileBoard,
     session: FavoriteDragSession,
     settleSpec: FiniteAnimationSpec<Rect>,
@@ -359,7 +219,7 @@ private fun TileSlot(
                 // What the swipe showed behind it fades before the tile's place is let go.
                 swipe.backdrop.animateTo(0f, showSpec)
                 record.show.snap(false)
-                if (!waiting) state.forget(record)
+                if (!waiting) board.forget(record)
             }
             // Brought back by undo, it flies back into its place in its turn, in view at once rather
             // than fading in. Its place in a folded row is hidden, so there it stays out of sight
@@ -367,7 +227,7 @@ private fun TileSlot(
             !gone && swipe.acting -> record.show.snap(visible)
             else -> {
                 record.show.show(visible, showSpec, growSpec)
-                if (gone) state.forget(record)
+                if (gone) board.forget(record)
             }
         }
     }
@@ -447,113 +307,6 @@ private fun TileSlot(
     }
 }
 
-/**
- * Lays out [tiles], each in its place in [arrangement] among the first [rowsShown] rows, those in
- * hand or gliding into their places where [session] draws them, and the drop zone, which comes after
- * the tiles, where the tile it marks will land. It leaves the places the tiles and the drop zone go
- * with [state], and the heights of the rows with [board].
- */
-private class TileMeasurePolicy(
-    private val tiles: List<ShownTile>,
-    private val arrangement: TileArrangement,
-    private val inputs: TileInputs,
-    private val rowsShown: Int,
-    private val board: TileBoard,
-    private val session: FavoriteDragSession,
-    private val state: TileBoardState,
-) : MeasurePolicy {
-    // A spatial spring narrowing a tile into a row that no longer widens it overshoots past its own
-    // width before it settles, which would wrap its text for a moment. A tile is never laid out
-    // narrower than its own width, so the spring springs back only as far as that.
-    private fun atLeastOwn(tile: String, width: Float): Int =
-        max(width.roundToInt(), minOf(inputs.widths[tile] ?: 0, inputs.available)).coerceAtLeast(0)
-
-    override fun MeasureScope.measure(measurables: List<Measurable>, constraints: Constraints): MeasureResult {
-        val zone = measurables[tiles.size]
-        // Tiles in their places take the height the list item gives itself at the width they are
-        // drawn at, as the rows below do, and each row is as tall as its tallest tile. Only a name
-        // too long for a whole row wraps to a second line, and such a tile has its row to itself,
-        // so a row never holds tiles of different heights. Tiles in hand or gliding into their
-        // places and those fading out keep the size they are drawn at, and a row holding only tiles
-        // that move keeps the height they are drawn at.
-        val placeables = arrayOfNulls<Placeable>(tiles.size)
-        val tallest = IntArray(arrangement.rows)
-        val movingTallest = IntArray(arrangement.rows)
-        tiles.forEachIndexed { i, tile ->
-            val key = tile.record.key
-            if (tile.gone) return@forEachIndexed
-            val spot = arrangement.byKey[key] ?: return@forEachIndexed
-            val moving = session.positionOf(key)
-            if (moving != null) {
-                movingTallest[spot.row] = max(movingTallest[spot.row], moving.height.roundToInt())
-                return@forEachIndexed
-            }
-            val width = atLeastOwn(key, tile.record.drawnAt?.width ?: spot.width.toFloat())
-            placeables[i] = measurables[i].measure(Constraints(minWidth = width, maxWidth = width))
-                .also { tallest[spot.row] = max(tallest[spot.row], it.height) }
-        }
-        for (row in tallest.indices) if (tallest[row] == 0) tallest[row] = movingTallest[row]
-        val heights = RowHeights(tallest, arrangement.gap)
-        board.measured(heights)
-        // Where each tile is drawn: a tile in its place glides to a new one, in place and width,
-        // from where it is drawn; one that moves and one fading out are drawn where they are, and a
-        // tile set down starts afresh in its place.
-        val settled = HashMap<String, Rect>()
-        val placed = tiles.mapIndexed { i, tile ->
-            val key = tile.record.key
-            val drawn = session.positionOf(key) ?: when {
-                tile.gone -> tile.record.lastRect
-                else -> arrangement.byKey[key]?.let { spot ->
-                    val place = arrangement.rectOf(spot, heights)
-                    settled[key] = place
-                    tile.record.drawnAt ?: place
-                }
-            } ?: return@mapIndexed null
-            val placeable = placeables[i] ?: measurables[i].measure(
-                Constraints.fixed(atLeastOwn(key, drawn.width), drawn.height.roundToInt().coerceAtLeast(0)),
-            )
-            placeable to drawn.topLeft
-        }
-        state.targets = settled
-        // The drop zone marks where the tile last picked up will land, as large as its place there,
-        // and follows that place as the tiles do theirs.
-        val landing = session.marked?.takeIf { session.isMoving(it) }?.let { arrangement.byKey[it] }
-            ?.let { arrangement.rectOf(it, heights) }
-        state.zoneTarget = landing
-        val ghost = state.zone.alpha.value
-        val zoneDrawn = landing?.let { place -> state.zone.drawnAt?.takeIf { ghost > 0f } ?: place }
-        val zonePlaceable = zoneDrawn?.let {
-            zone.measure(Constraints.fixed(it.width.roundToInt().coerceAtLeast(0), it.height.roundToInt().coerceAtLeast(0)))
-        }
-        return layout(constraints.maxWidth, heights.total(rowsShown)) {
-            if (zoneDrawn != null && zonePlaceable != null && ghost > 0f) {
-                zonePlaceable.placeRelative(zoneDrawn.left.roundToInt(), zoneDrawn.top.roundToInt())
-            }
-            placed.forEachIndexed { i, item ->
-                val (placeable, at) = item ?: return@forEachIndexed
-                val tile = tiles[i]
-                val record = tile.record
-                // Once faded out, a hidden tile is not placed, so it takes no touches.
-                if (!tileVisible(record.key, tile.gone, session, arrangement, rowsShown) && record.show.alpha.value == 0f) {
-                    return@forEachIndexed
-                }
-                if (!tile.gone) record.lastRect = Rect(at, Size(placeable.width.toFloat(), placeable.height.toFloat()))
-                // A tile in hand or gliding into its place and one being swiped, flying off or flying
-                // back are what the user is doing, so they are drawn over every other tile.
-                val swiped = record.swipe.pull != null || record.swipe.acting
-                placeable.placeRelative(
-                    at.x.roundToInt(),
-                    at.y.roundToInt(),
-                    zIndex = if (session.isMoving(record.key) || swiped) 1f else 0f,
-                )
-            }
-        }
-    }
-}
-
-/** How small a tile is as it fades out or before it fades in. */
-private const val HIDDEN_SCALE = 0.8f
-
 private val ALL_INNER = SegmentCorners(topStart = false, topEnd = false, bottomStart = false, bottomEnd = false)
 
 /**
@@ -570,7 +323,6 @@ private fun FavoriteTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val colors = MaterialTheme.colorScheme
     // A tile swiped across the tiles beside it is raised to the elevation a dragged list item takes,
     // so its shadow keeps it apart from tiles of the same colour it passes over; the list item moves
     // between its elevations on its own spatial motion.
@@ -583,7 +335,7 @@ private fun FavoriteTile(
         leadingContent = { EntryAvatar(names.kind.icon, favorite = true) },
         supportingContent = { Text(stringResource(names.kind.label), maxLines = 1, overflow = TextOverflow.Ellipsis) },
         shapes = ListItemDefaults.shapes(shape = shape),
-        colors = ListItemDefaults.colors(containerColor = colors.surfaceContainer, contentColor = colors.onSurface),
+        colors = segmentColors(),
         elevation = ListItemDefaults.elevation(elevation = if (raised) swiped else 0.dp),
     ) {
         // Only a name too long for a whole row comes to a second line.

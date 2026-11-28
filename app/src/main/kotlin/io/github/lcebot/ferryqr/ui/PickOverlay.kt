@@ -36,7 +36,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -47,6 +46,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import io.github.lcebot.ferryqr.R
+import io.github.lcebot.ferryqr.dispatch.Origin
 import io.github.lcebot.ferryqr.dispatch.ReadContent
 import io.github.lcebot.ferryqr.scan.Found
 import kotlin.coroutines.cancellation.CancellationException
@@ -61,11 +61,14 @@ private const val STAGGER_MS = 70L
  * while [active] does it take taps and the back gesture, so the copy fading out after a pick or a
  * close stays inert. While active it also holds every touch that lands on it, so a tap beside the
  * markers or a pinch never reaches the scanner's controls or the camera's zoom beneath.
- * [contentOf] gives the content of a code read, which its marker describes.
+ * [contentOf] gives the content of a code read, which its marker describes. By [origin], a camera
+ * frame fills the screen as the viewfinder did, so its markers stay where they were, and an image of
+ * any shape shows whole, so none of its codes is cut off.
  */
 @Composable
 fun PickOverlay(
     frame: Bitmap,
+    origin: Origin,
     codes: List<Found>,
     alreadyShown: Set<String>,
     contentOf: (Found.Read) -> ReadContent,
@@ -117,19 +120,22 @@ fun PickOverlay(
     ) {
         val viewWidth = constraints.maxWidth.toFloat()
         val viewHeight = constraints.maxHeight.toFloat()
-        val crop = CenterCrop(IntSize(frame.width, frame.height), Size(viewWidth, viewHeight))
+        val frameSize = IntSize(frame.width, frame.height)
+        val viewSize = Size(viewWidth, viewHeight)
+        val picture = if (origin == Origin.CAMERA) CenterCrop(frameSize, viewSize) else CenterFit(frameSize, viewSize)
         val markerSize = CameraOverlayStyle.markerSize
         val half = with(LocalDensity.current) { markerSize.width.toPx() } / 2f
         val popSpec = MaterialTheme.motionScheme.fastSpatialSpec<Float>()
 
-        Image(image, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        // The black behind it shows as bars where a whole image falls short of the screen.
+        Image(image, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = picture.contentScale)
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.scrim.copy(alpha = PICKER_SCRIM_ALPHA)))
 
         // Only read codes had markers while the camera ran, so a located one is always fresh.
         fun Found.wasShown() = this is Found.Read && detection.text in alreadyShown
         val fresh = codes.filterNot { it.wasShown() }
         codes.forEach { code ->
-            val at = crop.toViewWithin(code.center.x, code.center.y, half)
+            val at = picture.toViewWithin(code.center.x, code.center.y, half)
             // A code that already had a marker while the camera ran keeps it without popping again;
             // codes that arrived with the frozen frame pop in one after another.
             val wasShown = code.wasShown()

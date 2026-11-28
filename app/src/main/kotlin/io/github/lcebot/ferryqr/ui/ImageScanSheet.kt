@@ -60,8 +60,8 @@ import io.github.lcebot.ferryqr.ImageScan
 import io.github.lcebot.ferryqr.ImageScanViewModel
 import io.github.lcebot.ferryqr.R
 import io.github.lcebot.ferryqr.StillCode
+import io.github.lcebot.ferryqr.content.MINI_PROGRAM_KIND
 import io.github.lcebot.ferryqr.dispatch.CardAction
-import io.github.lcebot.ferryqr.dispatch.Cards
 import io.github.lcebot.ferryqr.dispatch.ResultCard
 
 private val TILE_WIDTH = 96.dp
@@ -303,7 +303,7 @@ private fun CodeTile(code: StillCode, selected: Boolean, onClick: () -> Unit) {
     val thumbnail = remember(code.thumbnail) { code.thumbnail?.asImageBitmap() }
     // Only a mini program code located but not read comes without content.
     val content = code.content
-    val kind = content?.kind ?: Cards.MINI_PROGRAM_KIND
+    val kind = content?.kind ?: MINI_PROGRAM_KIND
     val description = codeDescription(content)
     val effects = MaterialTheme.motionScheme.fastEffectsSpec<Color>()
     val container by animateColorAsState(

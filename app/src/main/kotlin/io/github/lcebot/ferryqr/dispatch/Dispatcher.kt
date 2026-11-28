@@ -1,6 +1,7 @@
 package io.github.lcebot.ferryqr.dispatch
 
 import android.app.Activity
+import android.content.Intent
 import android.graphics.Bitmap
 import android.widget.Toast
 import io.github.lcebot.ferryqr.R
@@ -17,65 +18,74 @@ import io.github.lcebot.ferryqr.content.SchemePayload
 import io.github.lcebot.ferryqr.content.TextPayload
 import io.github.lcebot.ferryqr.content.WebPayload
 import io.github.lcebot.ferryqr.content.WifiPayload
+import io.github.lcebot.ferryqr.generate.CodeDrawings
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * Where one content goes from one origin, worked out from one [FerryEnv]: the apps it goes to, in the
- * order [Ferries.rank] gives, each with how it takes the content; the [apps] that take a passkey
- * request or an eSIM code; the [picture] a mini program code is handed to WeChat as; and whether
- * [Dispatcher.autoLaunch] tries to hand the content over before its card shows, as [launches] says.
+ * order [Ferries.rank] gives, each with how it takes the content; the [apps] that take content
+ * offered to apps for its one purpose; the [picture] a mini program code is handed to WeChat as;
+ * and whether [Dispatcher.autoLaunch] tries to hand the content over before its card shows, as
+ * [launches] says.
  * Working these out asks the package manager and draws, so [Dispatcher.plan] runs off the main
  * thread, and only starting an app is left for the main thread. The card for the same content is
- * built from the same routing, so it offers the apps the content was routed to and says what
- * happened when one of them did not take it.
+ * built from the same routing, so it offers the apps the content was routed to.
  */
 class Routing internal constructor(
     internal val payload: Payload,
     internal val ranked: List<Pair<Ferry, Reach>>,
     internal val apps: List<AppCandidate>,
     internal val picture: Bitmap?,
-    /**
-     * Whether [Dispatcher.autoLaunch] tries the content's way to an app: for content the scanner read
-     * and hands on, unless it is a passkey request or an eSIM code that not exactly one app takes,
-     * which only the card offers.
-     */
+    /** Whether [Dispatcher.autoLaunch] tries the content's way to an app, as [Dispatcher.plan] decides. */
     internal val launches: Boolean,
 )
 
 object Dispatcher {
 
     /**
-     * The routing of [source], worked out from [env]. The picture is the drawing the card shows too.
-     * Scanned content is untrusted, and content that planning fails on, however malformed, is ranked
-     * for no app: it still goes the ways that need no ranking, through the system, and is otherwise
-     * left to its card.
+     * The routing of [content] read from [origin], worked out from [env]. The picture is the drawing
+     * the card shows too. Scanned content is untrusted, and content that planning fails on, however
+     * malformed, is ranked for no app: it still goes the ways that need no ranking, through the
+     * system, and is otherwise left to its card.
      */
-    fun plan(env: FerryEnv, source: CardSource.Read): Routing {
-        val payload = source.content.payload
+    fun plan(env: FerryEnv, content: ReadContent, origin: Origin): Routing {
+        val payload = content.payload
+        // Made from the content alone, asking nothing, so content that planning fails on keeps it.
+        val chain = appChain(payload)
         return try {
-            val apps = when (payload) {
-                is FidoPayload -> env.apps(Intents.fido(payload.raw))
-                is EsimPayload -> env.apps(Intents.esim(payload.raw))
-                is WebPayload, is SchemePayload, is BoardingPassPayload, is OtpPayload, is DppPayload, is WifiPayload,
-                is ContactPayload, is EventPayload, is TextPayload, is MiniProgramPayload -> emptyList()
-            }
-            // Among several apps the card lets the user pick, and with none there is nothing to try.
-            val launches = source.routed && (payload !is FidoPayload && payload !is EsimPayload || apps.size == 1)
+            val apps = chain?.let(env::apps).orEmpty()
             Routing(
                 payload = payload,
-                ranked = env.rank(payload).map { it to it.reach(env, source.origin) },
+                ranked = env.rank(payload).map { it to it.reach(env, origin) },
                 apps = apps,
-                picture = (payload as? MiniProgramPayload)?.let { Cards.miniCodeDrawing(it.raw) },
-                launches = launches,
+                picture = (payload as? MiniProgramPayload)?.let { CodeDrawings.mini(it.raw) },
+                launches = launches(chain, apps),
             )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            // With no app found for a passkey request or an eSIM code, only the card offers it.
-            val launches = source.routed && payload !is FidoPayload && payload !is EsimPayload
-            Routing(payload, ranked = emptyList(), apps = emptyList(), picture = null, launches = launches)
+            Routing(payload, ranked = emptyList(), apps = emptyList(), picture = null, launches = launches(chain, emptyList()))
         }
     }
+
+    /**
+     * The ways in for the one purpose of [payload], through which [FerryEnv.apps] finds the apps that
+     * take it, best first; null for content that goes its own ways. Only a passkey request and an eSIM
+     * code are offered to apps this way.
+     */
+    private fun appChain(payload: Payload): List<Intent>? = when (payload) {
+        is FidoPayload -> Intents.fido(payload.raw)
+        is EsimPayload -> Intents.esim(payload.raw)
+        is WebPayload, is SchemePayload, is BoardingPassPayload, is OtpPayload, is DppPayload, is WifiPayload,
+        is ContactPayload, is EventPayload, is TextPayload, is MiniProgramPayload -> null
+    }
+
+    /**
+     * Whether [autoLaunch] tries content offered to apps through [chain], or with none, its own ways.
+     * Content with a chain goes straight on only to the one app of [apps] that takes it: among several
+     * the card lets the user pick, and with none there is nothing to try.
+     */
+    private fun launches(chain: List<Intent>?, apps: List<AppCandidate>): Boolean = chain == null || apps.size == 1
 
     /**
      * Hands the content straight to the app that owns it, without showing anything, as [routing]
@@ -90,8 +100,8 @@ object Dispatcher {
         }
         // The system also takes an app link that several apps open, or an intent URI's fallback page.
         is SchemePayload -> ferry(activity, payload, routing) { Launch.scheme(it, payload.uri, payload.scheme) }
-        // Only the one app that takes it gets it, which is the only case [plan] launches.
-        is FidoPayload, is EsimPayload -> routing.apps.singleOrNull()?.let { Launch.start(activity, it.intent) } == true
+        // [plan] lets these through only with the one app that takes them.
+        is FidoPayload, is EsimPayload -> routing.apps.firstOrNull()?.let { Launch.start(activity, it.intent) } == true
         is DppPayload -> Launch.dpp(activity, payload.raw)
         // Like any app link, it goes to the authenticator that registers the scheme.
         is OtpPayload -> Launch.scheme(activity, payload.raw, "otpauth")

@@ -262,7 +262,7 @@ internal fun SwitchItem(
     SegmentedListItem(
         onClick = { onChange(!checked) },
         shapes = ListItemDefaults.shapes(shape = shape),
-        colors = settingColors(),
+        colors = segmentColors(),
         contentPadding = if (description != null) SETTING_ROW_PADDING else SETTING_LINE_PADDING,
         // Deliberately centred, against the list's rule that top-aligns the switch of a row three
         // lines tall: there it floats at the top of the row, away from the text it belongs to.
@@ -327,10 +327,6 @@ internal fun <T> ConnectedChoice(
         }
     }
 }
-
-/** The container colour every settings row shares, a step up from the page. */
-@Composable
-internal fun settingColors() = ListItemDefaults.segmentedColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
 
 /**
  * The space between the bars and a page's first content. The space between sections separates one

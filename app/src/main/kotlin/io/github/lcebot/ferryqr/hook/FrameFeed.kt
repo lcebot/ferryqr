@@ -3,14 +3,13 @@
 package io.github.lcebot.ferryqr.hook
 
 import android.graphics.BitmapFactory
-import android.graphics.Color
 import android.graphics.ImageFormat
 import android.hardware.Camera
 import android.media.Image
 import android.os.SystemClock
+import com.google.zxing.BarcodeFormat
 import io.github.lcebot.ferryqr.generate.CodeGenerator
 import io.github.lcebot.ferryqr.generate.CodeType
-import io.github.lcebot.ferryqr.generate.Generated
 import java.nio.ByteBuffer
 import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
@@ -48,6 +47,12 @@ internal object FrameFeed {
 
     /** A Camera1 preview frame: its luma plane, and the size of the whole frame with chroma. */
     private data class Preview(val luma: Geometry, val frameSize: Int)
+
+    /**
+     * What a camera's parameters said for callback buffers of [bufferSize] bytes, null when its
+     * frames cannot be fed. A new buffer size, as after the preview size changed, asks again.
+     */
+    private class PreviewAnswer(val bufferSize: Int, val preview: Preview?)
 
     private sealed interface Source {
         fun render(g: Geometry): ByteArray
@@ -124,36 +129,40 @@ internal object FrameFeed {
 
     @Volatile
     private var session: Session? = null
-    private var lastId = 0L
-    private val previews = WeakHashMap<Camera, Preview>()
+    private val previews = WeakHashMap<Camera, PreviewAnswer>()
     private val substitutes = WeakHashMap<Any, ByteBuffer>()
 
     /**
      * Feeds either a QR code of [text] or the JPEG [image]. Returns whether frames will be fed;
      * false when the text does not fit a QR code or the picture cannot be decoded.
      */
-    fun arm(text: String?, image: ByteArray?, id: Long): Boolean {
-        synchronized(this) {
-            // Retries of a handoff that was already taken must not restart its window.
-            if (id != 0L && id == lastId) return session != null
-            lastId = id
-        }
+    fun arm(text: String?, image: ByteArray?): Boolean {
         val source = when {
             text != null -> symbol(text)
             image != null -> picture(image)
             else -> null
         } ?: return false
+        // A preview size changed since the last handoff, with buffers of the same size, is read again.
+        synchronized(previews) { previews.clear() }
         session = Session(source, SystemClock.uptimeMillis() + WAIT_MS)
         return true
     }
 
+    /**
+     * The QR code of [text] with its quiet zone, read straight from the encoder: this runs on the
+     * app's main thread, so no bitmap is drawn and no other format is tried.
+     */
     private fun symbol(text: String): Source? {
-        val code = (CodeGenerator.generate(text, CodeType.QR) as? Generated.Code)?.bitmap ?: return null
-        val modules = code.width
-        val pixels = IntArray(modules * code.height)
-        code.getPixels(pixels, 0, modules, 0, 0, modules, code.height)
-        code.recycle()
-        return Symbol(modules, BooleanArray(pixels.size) { pixels[it] == Color.BLACK })
+        val matrix = CodeGenerator.encode(text, BarcodeFormat.QR_CODE) ?: return null
+        val quiet = CodeType.QR.quietZone
+        val modules = matrix.width + 2 * quiet
+        val dark = BooleanArray(modules * modules)
+        for (y in 0 until matrix.height) {
+            for (x in 0 until matrix.width) {
+                if (matrix[x, y]) dark[(y + quiet) * modules + x + quiet] = true
+            }
+        }
+        return Symbol(modules, dark)
     }
 
     private fun picture(jpeg: ByteArray): Source? {
@@ -191,19 +200,25 @@ internal object FrameFeed {
             val preview = preview(camera, data.size) ?: return
             val luma = s.luma(preview.luma)
             System.arraycopy(luma, 0, data, 0, luma.size)
-            data.fill(NEUTRAL_CHROMA, luma.size, data.size)
+            // Callback buffers may be allocated larger than the frame; the rest is not image data.
+            data.fill(NEUTRAL_CHROMA, luma.size, preview.frameSize)
         } catch (t: Throwable) {
             HookLog.w("preview frame feed failed", t)
         }
     }
 
-    private fun preview(camera: Camera, frameSize: Int): Preview? {
-        synchronized(previews) { previews[camera] }?.takeIf { it.frameSize == frameSize }?.let { return it }
+    /**
+     * The frame layout of [camera] for a callback buffer of [bufferSize] bytes, or null when it cannot
+     * be fed. Either answer is kept, so the camera's parameters, an IPC parsed from a string, are
+     * asked once per buffer size in each handoff rather than on every frame.
+     */
+    private fun preview(camera: Camera, bufferSize: Int): Preview? {
+        synchronized(previews) { previews[camera] }?.takeIf { it.bufferSize == bufferSize }?.let { return it.preview }
         val parameters = camera.parameters
-        val size = parameters.previewSize ?: return null
-        val w = size.width
-        val h = size.height
-        val preview = when (parameters.previewFormat) {
+        val size = parameters.previewSize
+        val w = size?.width ?: 0
+        val h = size?.height ?: 0
+        val laidOut = if (size == null) null else when (parameters.previewFormat) {
             ImageFormat.NV21 -> Preview(Geometry(w, h, w, w * h), w * h * 3 / 2)
             // Both YV12 strides are aligned to 16 bytes, the chroma one to half the luma stride.
             ImageFormat.YV12 -> {
@@ -212,11 +227,12 @@ internal object FrameFeed {
             }
             else -> null
         }
-        if (preview == null || preview.frameSize != frameSize) {
-            HookLog.w("unexpected preview frame: format ${parameters.previewFormat}, ${w}x$h, $frameSize bytes")
-            return null
+        // A buffer at least as large as the frame is fine: a common pattern allocates a byte or so more.
+        val preview = laidOut?.takeIf { it.frameSize <= bufferSize }
+        if (preview == null) {
+            HookLog.w("unexpected preview frame: format ${parameters.previewFormat}, ${w}x$h, $bufferSize bytes")
         }
-        synchronized(previews) { previews[camera] = preview }
+        synchronized(previews) { previews[camera] = PreviewAnswer(bufferSize, preview) }
         return preview
     }
 

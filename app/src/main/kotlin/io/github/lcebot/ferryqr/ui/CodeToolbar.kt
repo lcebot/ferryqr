@@ -86,16 +86,23 @@ fun CodeToolbar(
         }
     }
 
+    // The image is written before the chooser opens, so a second tap meanwhile would open another.
+    val sharing = rememberOpenOnce()
+
     fun share() {
         val bitmap = code ?: return
-        scope.launch {
-            val chooser = withContext(Dispatchers.IO) { CodeExport.share(context, bitmap, picture) }
-            if (chooser != null) {
-                haptics.tap()
-                context.startActivity(chooser)
-            } else {
-                haptics.reject()
-                onMessage(R.string.code_share_failed)
+        sharing {
+            scope.launch {
+                val chooser = withContext(Dispatchers.IO) { CodeExport.share(context, bitmap, picture) }
+                if (chooser != null) {
+                    haptics.tap()
+                    context.startActivity(chooser)
+                } else {
+                    // Nothing opened to give the screen back, so sharing is ready again at once.
+                    sharing.resumed()
+                    haptics.reject()
+                    onMessage(R.string.code_share_failed)
+                }
             }
         }
     }

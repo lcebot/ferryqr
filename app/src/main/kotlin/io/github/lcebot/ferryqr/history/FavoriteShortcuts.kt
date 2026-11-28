@@ -115,13 +115,19 @@ object FavoriteShortcuts {
      */
     private val icons = LruCache<IconKey, IconCompat>(ICONS_KEPT)
 
+    /**
+     * The container and glyph colours the icons are drawn in: from Android 12 the system's accent,
+     * which follows the wallpaper, and before it the app's own.
+     */
+    fun iconColors(context: Context): Pair<Int, Int> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        context.getColor(android.R.color.system_accent1_100) to context.getColor(android.R.color.system_accent1_900)
+    } else {
+        FALLBACK_CONTAINER to FALLBACK_ON_CONTAINER
+    }
+
     /** The kind's glyph on a tonal container, the way the system draws its own shortcut icons. */
     private fun icon(context: Context, glyphRes: Int): IconCompat {
-        val (container, onContainer) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            context.getColor(android.R.color.system_accent1_100) to context.getColor(android.R.color.system_accent1_900)
-        } else {
-            FALLBACK_CONTAINER to FALLBACK_ON_CONTAINER
-        }
+        val (container, onContainer) = iconColors(context)
         val density = context.resources.displayMetrics.density
         val size = (ICON_DP * density).roundToInt()
         val key = IconKey(glyphRes, container, onContainer, size)

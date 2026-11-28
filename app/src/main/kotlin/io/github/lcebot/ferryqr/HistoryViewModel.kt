@@ -73,10 +73,21 @@ class HistoryLists private constructor(
 }
 
 /**
- * Entries deleted one after another, earliest first, which one undo brings back together; [id]
- * tells sessions apart.
+ * Where undoing deletions stands. Entries deleted one after another join one session, which one
+ * undo brings back together; its [id] tells sessions apart, counting up from 1.
  */
-data class UndoSession(val id: Long, val entries: List<HistoryEntry>)
+sealed interface UndoState {
+    val id: Long
+
+    /** Session [id] holds [count] entries deleted, which one undo can still bring back. */
+    data class Active(override val id: Long, val count: Int) : UndoState
+
+    /** Undoing session [id] brought back the entries with the contents [texts], in the order they were deleted. */
+    data class Restored(override val id: Long, val texts: List<String>) : UndoState
+
+    /** The deletions of session [id] were let go for good, or [id] is 0 before any session. */
+    data class Ended(override val id: Long) : UndoState
+}
 
 /** The keys the open card and dialog are kept under, so both come back after the process is let go. */
 private const val SHOWING_KEY = "showing"
@@ -136,24 +147,21 @@ class HistoryViewModel(app: Application, private val saved: SavedStateHandle) : 
     val card: StateFlow<ResultCard?> = cards.card
 
     private var sessions = 0L
-    private val _undo = MutableStateFlow<UndoSession?>(null)
 
     /**
-     * The deletions one undo can still bring back, or null. It outlives the page's composition, so
-     * a page composed again offers the undo again. A tile or row swiped away waits out of sight
-     * where it flew to until its session lets its deletions go, as [dropped] tells, so undoing flies
-     * it back into its place.
+     * The entries the current session holds, by content, in the order each content was first
+     * deleted. Content deleted again keeps the copy deleted last, so undo brings back the latest.
      */
-    val undo: StateFlow<UndoSession?> = _undo.asStateFlow()
+    private val deleted = LinkedHashMap<String, HistoryEntry>()
 
-    private val _dropped = MutableStateFlow(0L)
+    private val _undo = MutableStateFlow<UndoState>(UndoState.Ended(0L))
 
     /**
-     * The id of the latest undo session whose deletions were let go for good, or 0 before any. Only
-     * letting them go moves it, never undoing them, so what waits on a session to end can tell the
-     * two apart.
+     * Where undoing the deletions stands. It outlives the page's composition, so a page composed
+     * again offers the undo again. A tile or row swiped away waits out of sight where it flew to
+     * until its session is undone or ends, so undoing flies it back into its place.
      */
-    val dropped: StateFlow<Long> = _dropped.asStateFlow()
+    val undo: StateFlow<UndoState> = _undo.asStateFlow()
 
     /** Whether a history file that could not be read in full waits to be exported or let go. */
     val damaged: StateFlow<Boolean> = store.damaged
@@ -211,34 +219,39 @@ class HistoryViewModel(app: Application, private val saved: SavedStateHandle) : 
     }
 
     /**
-     * Deletes [entries], which join the deletions the current undo would bring back, and returns the
-     * id of that undo session, or 0 when there is nothing to delete and no session.
+     * Deletes [entries]. Those the history still held join the deletions the current undo would
+     * bring back, each content once, which starts a session when none is active. Returns the id of
+     * the session that holds [entries] deleted, or 0 when none does, as for an entry deleted another
+     * way before a chance to undo that passed.
      */
     fun delete(entries: List<HistoryEntry>): Long {
-        val session = _undo.value
-        if (entries.isEmpty()) return session?.id ?: 0L
-        store.delete(entries)
-        val joined = session?.copy(entries = session.entries + entries) ?: UndoSession(++sessions, entries)
-        _undo.value = joined
-        return joined.id
+        val removed = store.delete(entries)
+        val active = _undo.value as? UndoState.Active
+        if (removed.isNotEmpty()) {
+            val id = active?.id ?: ++sessions
+            removed.forEach { deleted[it.text] = it }
+            _undo.value = UndoState.Active(id, deleted.size)
+        }
+        val session = _undo.value as? UndoState.Active ?: return 0L
+        return if (entries.any { it.text in deleted }) session.id else 0L
     }
 
     /**
-     * Brings back every entry deleted since the chance to undo last passed, and returns them in the
-     * order they were deleted, the order the page flies them back in.
+     * Brings back every entry deleted since the chance to undo last passed, except content scanned
+     * again since, and tells [undo] which came back, in the order they were deleted.
      */
-    fun undoDeletes(): List<HistoryEntry> {
-        val session = _undo.value ?: return emptyList()
-        store.restore(session.entries)
-        _undo.value = null
-        return session.entries
+    fun undoDeletes() {
+        val active = _undo.value as? UndoState.Active ?: return
+        val restored = store.restore(deleted.values.toList())
+        deleted.clear()
+        _undo.value = UndoState.Restored(active.id, restored.map { it.text })
     }
 
     /** The chance to undo the deletions so far has passed. */
     fun deletesDone() {
-        val session = _undo.value ?: return
-        _undo.value = null
-        _dropped.value = session.id
+        val active = _undo.value as? UndoState.Active ?: return
+        deleted.clear()
+        _undo.value = UndoState.Ended(active.id)
     }
 
     fun rename(entry: HistoryEntry, name: String) {

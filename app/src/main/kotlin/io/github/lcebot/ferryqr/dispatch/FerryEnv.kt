@@ -34,6 +34,9 @@ class FerryEnv(val context: Context, val ready: Set<String> = OpenInModule.ready
     /** The apps that open any web link. */
     internal val browsers: Set<String> by lazy(LazyThreadSafetyMode.NONE) { InstalledApps.browsers(context) }
 
+    /** The default browser, or the only one; null when the system would ask. */
+    internal val browser: String? by lazy(LazyThreadSafetyMode.NONE) { InstalledApps.browser(context) }
+
     /** Whether the app [pkg] is installed. */
     internal fun installed(pkg: String): Boolean = installed.getOrPut(pkg) { PackageQueries.isInstalled(context, pkg) }
 

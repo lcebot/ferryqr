@@ -163,7 +163,7 @@ internal fun rememberLiftedInteraction(lifted: Boolean): MutableInteractionSourc
  * [topFavorite] is the content of the favorite at the top, which has nowhere higher to move.
  * [onNameAndFavorite] names an entry as it becomes a favorite, offered only while [namesFavorites]
  * is off, since favoriting asks for the name by itself while it is on. [onDelete] returns the id of
- * the undo session the entry joins.
+ * the undo session that holds the entry deleted, or 0 when none does.
  */
 internal class EntryActions(
     val onOpen: (HistoryEntry) -> Unit,
@@ -196,25 +196,31 @@ internal class RowReorder(
 /**
  * Moves the row [reorder] gives with this element's drags, after a long press when
  * [afterLongPress]. Only a drag whose start picked the row up moves it and sets it down, so a second
- * finger on another row while one is held takes nothing over.
+ * finger on another row while one is held takes nothing over. The drag keeps what it picked up and
+ * always sets that down as it ends, even when it is cut off, as when the mode it started in ends
+ * under the finger or the row leaves, and whatever the row's reordering has become by then.
  */
 private suspend fun PointerInputScope.dragRow(afterLongPress: Boolean, reorder: () -> RowReorder?) {
-    var picked = false
-    val start: (Offset) -> Unit = { picked = reorder()?.onDragStart() == true }
+    var held: RowReorder? = null
+    val start: (Offset) -> Unit = { held = reorder()?.takeIf { it.onDragStart() } }
     val end: () -> Unit = {
-        if (picked) {
-            picked = false
-            reorder()?.onDragEnd()
-        }
+        held?.onDragEnd()
+        held = null
     }
     val move: (PointerInputChange, Offset) -> Unit = { change, amount ->
         change.consume()
-        if (picked) reorder()?.onDrag(amount.y)
+        held?.onDrag(amount.y)
     }
-    if (afterLongPress) {
-        detectDragGesturesAfterLongPress(onDragStart = start, onDragEnd = end, onDragCancel = end, onDrag = move)
-    } else {
-        detectDragGestures(onDragStart = start, onDragEnd = end, onDragCancel = end, onDrag = move)
+    try {
+        if (afterLongPress) {
+            detectDragGesturesAfterLongPress(onDragStart = start, onDragEnd = end, onDragCancel = end, onDrag = move)
+        } else {
+            detectDragGestures(onDragStart = start, onDragEnd = end, onDragCancel = end, onDrag = move)
+        }
+    } finally {
+        // Cut off, detectDragGestures says nothing, unlike the long-press detector, so what was
+        // picked up is set down here.
+        end()
     }
 }
 
@@ -286,11 +292,15 @@ internal fun EntryRow(
     }
 }
 
-/** An entry's long-press menu: whether it is [expanded], and [at] where the touch that opens it went down. */
+/**
+ * An entry's long-press menu: whether it is [expanded], and [at] where the latest touch on the entry
+ * went down, which the menu reads only as it opens, so a touch, as each scroll starts with, composes
+ * nothing again.
+ */
 @Stable
 internal class EntryMenuState {
     var expanded by mutableStateOf(false)
-    var at by mutableStateOf(Offset.Zero)
+    var at = Offset.Zero
 }
 
 /**
@@ -337,7 +347,7 @@ internal fun SwipeableEntry(
         }
         EntryMenu(
             entry = entry,
-            at = menu.at,
+            at = { menu.at },
             expanded = menu.expanded && menuShown,
             onDismiss = { menu.expanded = false },
             actions = actions,
@@ -405,10 +415,7 @@ private fun EntryItem(
             },
             supportingContent = { Text(stringResource(shown.kind.label), modifier = room) },
             shapes = ListItemDefaults.shapes(shape = shape),
-            colors = ListItemDefaults.colors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                contentColor = MaterialTheme.colorScheme.onSurface,
-            ),
+            colors = segmentColors(),
         ) {
             Box(room) { EntryTitle(shown.rowTitle) }
         }
@@ -551,19 +558,20 @@ internal fun Modifier.trackTouch(onDown: (Offset) -> Unit): Modifier = pointerIn
 
 /**
  * The long-press menu, in the grouped expressive style: what to do with the entry, then deleting it.
- * It opens at [at], where the long press touched the entry, as a context menu opens at its pointer:
- * from there toward the end and downward, or toward the start or upward where there is no room.
+ * It opens at where [at] gives, where the long press touched the entry, as a context menu opens at
+ * its pointer: from there toward the end and downward, or toward the start or upward where there is
+ * no room.
  */
 @Composable
-private fun EntryMenu(entry: HistoryEntry, at: Offset, expanded: Boolean, onDismiss: () -> Unit, actions: EntryActions) {
+private fun EntryMenu(entry: HistoryEntry, at: () -> Offset, expanded: Boolean, onDismiss: () -> Unit, actions: EntryActions) {
     val position = remember(at) {
         MenuAnchorPosition.Custom(
             xCandidates = {
-                val x = anchorBounds.left + at.x.roundToInt()
+                val x = anchorBounds.left + at().x.roundToInt()
                 if (layoutDirection == LayoutDirection.Ltr) intListOf(x, x - menuSize.width) else intListOf(x - menuSize.width, x)
             },
             yCandidates = {
-                val y = anchorBounds.top + at.y.roundToInt()
+                val y = anchorBounds.top + at().y.roundToInt()
                 intListOf(y, y - menuSize.height)
             },
         )

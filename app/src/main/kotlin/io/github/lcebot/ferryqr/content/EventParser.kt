@@ -21,8 +21,21 @@ internal object EventParser {
         var begin: Long? = null
         var end: Long? = null
         var allDay = false
+        // Components nested in the event, such as a reminder's VALARM, have a description and a
+        // summary of their own, so only the event's own level is read.
+        var depth = 0
         for (line in lines.drop(start + 1)) {
-            if (line.trim().equals("END:VEVENT", ignoreCase = true)) break
+            val trimmed = line.trim()
+            if (trimmed.startsWith("BEGIN:", ignoreCase = true)) {
+                depth++
+                continue
+            }
+            if (trimmed.startsWith("END:", ignoreCase = true)) {
+                if (depth == 0) break
+                depth--
+                continue
+            }
+            if (depth > 0) continue
             val colon = Fields.indexOfUnescaped(line, ':')
             if (colon <= 0) continue
             val head = line.substring(0, colon).split(';')

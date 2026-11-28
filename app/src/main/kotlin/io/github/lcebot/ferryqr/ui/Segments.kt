@@ -7,17 +7,23 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
@@ -118,19 +124,27 @@ fun segmentShape(index: Int, count: Int): Shape = rememberSegmentShape(SegmentCo
 /**
  * The shape of a row or a tile with [corners] large, each corner following as it becomes or stops
  * being one on the fast spatial motion the list item morphs its own shape on, and rounding further
- * toward the large corner as far as [magnet] rounds it while an entry nearby is swiped. Read while
- * composing its own row or tile only, since the list item morphs between its shapes only when given
- * rounded corners as they are.
+ * toward the large corner as far as [magnet] rounds it while an entry nearby is swiped. It is one
+ * rounded shape for as long as its row or tile is composed, whose corners are read as its outline is
+ * made: the list item morphs between its shapes only when given rounded corners, and starts its
+ * morph over whenever it is given a different shape.
  */
 @Composable
 internal fun rememberSegmentShape(corners: SegmentCorners, magnet: Magnet? = null): Shape {
     val spec = MaterialTheme.motionScheme.fastSpatialSpec<Dp>()
-    return RoundedCornerShape(
-        topStart = segmentCorner(corners.topStart, magnet?.run { topStart ?: topEnd }, spec, "segment-top-start"),
-        topEnd = segmentCorner(corners.topEnd, magnet?.run { topEnd ?: topStart }, spec, "segment-top-end"),
-        bottomEnd = segmentCorner(corners.bottomEnd, magnet?.run { bottomEnd ?: bottomStart }, spec, "segment-bottom-end"),
-        bottomStart = segmentCorner(corners.bottomStart, magnet?.run { bottomStart ?: bottomEnd }, spec, "segment-bottom-start"),
-    )
+    // Named apart from the magnet's corners, which the lambdas below read.
+    val topStartCorner = segmentCorner(corners.topStart, magnet?.run { topStart ?: topEnd }, spec, "segment-top-start")
+    val topEndCorner = segmentCorner(corners.topEnd, magnet?.run { topEnd ?: topStart }, spec, "segment-top-end")
+    val bottomEndCorner = segmentCorner(corners.bottomEnd, magnet?.run { bottomEnd ?: bottomStart }, spec, "segment-bottom-end")
+    val bottomStartCorner = segmentCorner(corners.bottomStart, magnet?.run { bottomStart ?: bottomEnd }, spec, "segment-bottom-start")
+    return remember(topStartCorner, topEndCorner, bottomEndCorner, bottomStartCorner) {
+        RoundedCornerShape(topStartCorner, topEndCorner, bottomEndCorner, bottomStartCorner)
+    }
+}
+
+/** A corner as large as [size] has it when the outline is made, so the shape follows it without being made again. */
+private class StateCorner(private val size: State<Dp>) : CornerSize {
+    override fun toPx(shapeSize: Size, density: Density): Float = with(density) { size.value.toPx() }
 }
 
 /** One corner of [rememberSegmentShape]: large while [outer], and at least as round as [rounding] has it. */
@@ -140,8 +154,14 @@ private fun segmentCorner(
     rounding: SpringFollower<Float, AnimationVector1D>?,
     spec: AnimationSpec<Dp>,
     label: String,
-): Dp {
-    val base by animateDpAsState(if (outer) OUTER_CORNER else INNER_CORNER, spec, label = label)
-    val round = if (rounding == null) 0f else rememberRounding(rounding).value
-    return maxOf(base, lerp(INNER_CORNER, OUTER_CORNER, round))
+): CornerSize {
+    val base = animateDpAsState(if (outer) OUTER_CORNER else INNER_CORNER, spec, label = label)
+    val round = rounding?.let { rememberRounding(it) }
+    return remember(base, round) {
+        StateCorner(derivedStateOf { maxOf(base.value, lerp(INNER_CORNER, OUTER_CORNER, round?.value ?: 0f)) })
+    }
 }
+
+/** The colours of a segment of a grouped list, a row of settings or history or a tile: its container a step up from the page. */
+@Composable
+internal fun segmentColors() = ListItemDefaults.segmentedColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
