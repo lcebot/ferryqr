@@ -211,6 +211,7 @@ private fun TileSlot(
     val corners = if (spot != null && !gone) arrangement.cornersOf(spot, rowsShown) else ALL_INNER
     val shape = rememberSegmentShape(corners, magnet)
     val menu = remember { EntryMenuState() }
+    val touch = rememberPageTouch(list.operations)
     val moreLabel = stringResource(R.string.entry_more)
     val earlier = stringResource(R.string.favorite_move_earlier)
     val later = stringResource(R.string.favorite_move_later)
@@ -221,16 +222,18 @@ private fun TileSlot(
         shape = shape,
         menu = menu,
         actions = actions,
+        touch = touch,
         modifier = Modifier.graphicsLayer {
             alpha = record.show.alpha.value
             scaleX = record.show.scale.value
             scaleY = record.show.scale.value
         },
-        swipeEnabled = visible && session.canSwipe(),
+        // A favorite gliding into its place is the drag session's until it lands.
+        swipeEnabled = visible && !session.isMoving(tile),
         // Only a tile in view is picked up; lifted, it opens its menu, which dragging it closes.
         gestures = Modifier.favoritePickUp(
             grip.takeIf { visible },
-            list,
+            touch,
             afterLongPress = true,
             onLifted = {
                 onLift()
@@ -246,12 +249,10 @@ private fun TileSlot(
             shape = shape,
             lifted = session.hand == tile,
             raised = swipe.engaged,
-            onClick = list.unlessHeld {
-                // While a tile is in hand, a tap opens nothing, neither a second finger's nor the
-                // lifting of the finger that picked this one up without moving it, which the tile
-                // sees before its pick-up sets it down.
-                if (visible && session.hand == null) actions.onOpen(entry)
-            },
+            // While a tile is in hand, a tap opens nothing, neither a second finger's nor the lifting
+            // of the finger that picked this one up without moving it, which the tile sees before
+            // its pick-up sets it down and so while the favorite in hand is still in progress.
+            onClick = touch.unlessBusy { if (visible) actions.onOpen(entry) },
             // Without a finger to drag with, the order changes a tile at a time.
             modifier = Modifier.semantics {
                 onLongClick(moreLabel) {

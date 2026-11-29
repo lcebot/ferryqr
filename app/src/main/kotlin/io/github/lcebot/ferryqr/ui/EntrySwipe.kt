@@ -455,16 +455,20 @@ internal fun rememberEntrySwipe(
 }
 
 /**
- * Lets [swipe] follow horizontal drags; [enabled] is false where the entry takes no swipes. A swipe
- * disabled while a finger holds it, as when the favorites are put in their mode for reordering or a
- * held tile is folded away, settles back rather than acting: the drag stops as though the finger
- * had let go, through the callback given with the disabling, which this tells from a release.
+ * Lets [swipe] follow horizontal drags; [enabled] is false where the entry takes no swipes. A drag
+ * that starts turns [touch], the entry's, into a swipe. A swipe disabled while a finger holds it, as
+ * when the favorites are put in their mode for reordering or a held tile is folded away, settles
+ * back rather than acting: the drag stops as though the finger had let go, through the callback
+ * given with the disabling, which this tells from a release.
  */
-internal fun Modifier.entrySwipe(swipe: EntrySwipe, enabled: Boolean = true): Modifier = onPlaced { swipe.place = it }
+internal fun Modifier.entrySwipe(swipe: EntrySwipe, touch: PageTouch, enabled: Boolean = true): Modifier = onPlaced { swipe.place = it }
     .draggable(
         swipe.draggable,
         Orientation.Horizontal,
         enabled = enabled,
-        onDragStarted = { swipe.start() },
+        onDragStarted = {
+            touch.turn(Operation.Swipe)
+            swipe.start()
+        },
         onDragStopped = { velocity -> if (enabled) swipe.stop(velocity) else swipe.settle() },
     )

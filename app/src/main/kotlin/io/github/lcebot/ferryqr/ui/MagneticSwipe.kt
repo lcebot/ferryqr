@@ -55,19 +55,10 @@ internal class MagneticList(val scope: CoroutineScope) {
     val pulls = mutableStateListOf<Pull>()
 
     /**
-     * Whether a finger holds any swipe. Meanwhile the entries take no tap or long press, so an entry
-     * opened or picked up mid-swipe does not leave the swipe going on, and acting, under it; other
-     * fingers may still swipe. Read as a tap lands rather than as it begins, so a press that started
-     * before the swipe is refused too.
+     * The operations in progress on the page, which rows, tiles and section controls all start
+     * theirs through, so each refuses the same things.
      */
-    val held: Boolean get() = pulls.any { it.phase != PullPhase.Released }
-
-    /**
-     * [action] for a tap or long press on the list, an entry's or a section's, done only while no
-     * finger [holds][held] a swipe, so rows, tiles and section controls refuse the same touches. The
-     * press still ripples and vibrates as any does; only what it would do is left undone.
-     */
-    fun unlessHeld(action: () -> Unit): () -> Unit = { if (!held) action() }
+    val operations = Operations()
 
     /** The entries swiped away and deleted, while undoing can bring them back. */
     val departures = SwipeDepartures(scope)

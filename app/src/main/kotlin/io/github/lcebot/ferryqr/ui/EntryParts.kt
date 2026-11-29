@@ -8,8 +8,6 @@ import androidx.collection.intListOf
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
@@ -36,6 +34,7 @@ import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,8 +47,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.positionInWindow
@@ -226,10 +223,12 @@ internal fun entryLifted(swipe: EntrySwipe, session: FavoriteDragSession, key: S
  * [magnet] leans it, and fades as the swipe's backdrop does; the content moves by the swipe's shift
  * and the entry's lean, on whole pixels. Once its swipe holds it [hidden][EntrySwipe.hidden], the
  * entry keeps its room but is not placed, so it neither shows nor takes a touch, its gestures
- * included. The entry's [menu] opens where the touch went down, while
- * [menuShown]. [modifier] comes before the swipe's gestures and [gestures] after them, so the
- * entry's own gestures see each touch before the swipe does. [swipeEnabled] is false where the entry
- * takes no swipes.
+ * included. Every touch on the entry, its handle included, is held as [touch], the one operation
+ * of the page the entry's tap, long press, swipe and pick-up all belong to. The entry's [menu] opens
+ * where the touch went down, while [menuShown]. [modifier] comes before the swipe's gestures and
+ * [gestures] after them, so the entry's own gestures see each touch before the swipe does.
+ * [swipeEnabled] is false where the entry takes no swipes; it takes none either while the page's
+ * other operations refuse its touch one.
  */
 @Composable
 internal fun SwipeableEntry(
@@ -239,12 +238,16 @@ internal fun SwipeableEntry(
     shape: Shape,
     menu: EntryMenuState,
     actions: EntryActions,
+    touch: PageTouch,
     modifier: Modifier = Modifier,
     swipeEnabled: Boolean = true,
     gestures: Modifier = Modifier,
     menuShown: Boolean = true,
     content: @Composable () -> Unit,
 ) {
+    // Derived, so the entry is composed again only as its own answer changes rather than on every
+    // touch anywhere on the page.
+    val free by remember(touch) { derivedStateOf { touch.maySwipe } }
     Box(
         modifier
             .layout { measurable, constraints ->
@@ -253,8 +256,8 @@ internal fun SwipeableEntry(
                 // measuring or composing it again.
                 layout(placeable.width, placeable.height) { if (!swipe.hidden) placeable.place(0, 0) }
             }
-            .trackTouch { menu.at = it }
-            .entrySwipe(swipe, swipeEnabled)
+            .trackTouch(touch) { menu.at = it }
+            .entrySwipe(swipe, touch, swipeEnabled && free)
             .then(gestures),
     ) {
         SwipeBackground(
@@ -340,11 +343,6 @@ private fun SwipeBackground(
             )
         }
     }
-}
-
-/** Where each touch on the modified element goes down, so a menu it opens can open there. */
-internal fun Modifier.trackTouch(onDown: (Offset) -> Unit): Modifier = pointerInput(Unit) {
-    awaitEachGesture { onDown(awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial).position) }
 }
 
 /**

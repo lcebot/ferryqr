@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
@@ -111,6 +112,7 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
     val favoritesByKey = lists?.favoritesByKey.orEmpty()
     val recent = lists?.recent.orEmpty()
     val count = lists?.all?.size ?: 0
+    val magnetic = remember(scope) { MagneticList(scope) }
     val favoriteDrag = remember(scope, haptics, vm) { FavoriteDragSession(scope, haptics) { vm.setOrder(it) } }
     val listState = rememberLazyListState()
     val historyItems = remember(listState) { HistoryItems(listState) }
@@ -128,13 +130,16 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
     val barFade = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
     val barResize = MaterialTheme.motionScheme.fastSpatialSpec<IntSize>()
     val pageFade = MaterialTheme.motionScheme.slowEffectsSpec<Float>()
-    val magnetic = remember(scope) { MagneticList(scope) }
     val board = remember(magnetic, favoriteDrag) { TileBoard(magnetic, favoriteDrag) }
     val favoriting = rememberFavoriteRequester()
     val messages = rememberHistoryMessages(vm, snackbar)
 
     // The swipes that took entries away wait on the undo session they joined, to fly back or go.
     LaunchedEffect(magnetic, vm) { magnetic.departures.follow(vm.undo) }
+
+    // A finger scrolling the list is an operation of the page, which the entries' touches give way to.
+    LaunchedEffect(magnetic, listState) { magnetic.operations.follow(listState.interactionSource) }
+    val scrollFree by remember(magnetic) { derivedStateOf { magnetic.operations.mayScroll() } }
 
     // Back leaves reordering before it leaves the page, as Done does; each move was kept as it was made.
     BackHandler(enabled = favoriteDrag.active) { favoriteDrag.finish(settle) }
@@ -270,10 +275,12 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
                         },
                         contentPadding = listPadding,
                         verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
+                        userScrollEnabled = scrollFree,
                     ) {
                         items(pageItems, key = { it.key }, contentType = { it.contentType }) { item ->
                             when (item) {
                                 HistoryItem.FavoritesHeader -> FavoritesHeader(
+                                    operations = magnetic.operations,
                                     foldable = section.foldable,
                                     folded = section.folded,
                                     hidden = section.hiddenCount,
@@ -283,8 +290,7 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
                                     },
                                     reorderable = section.reorderable,
                                     reordering = section.reordering,
-                                    // Refused while a finger holds a swipe, as the entries' taps are.
-                                    onReorder = magnetic.unlessHeld {
+                                    onReorder = {
                                         haptics.tap()
                                         if (favoriteDrag.active) favoriteDrag.finish(settle) else favoriteDrag.start()
                                     },
@@ -308,7 +314,13 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
                                     modifier = animateRow(itemsMove).zIndex(1f),
                                 )
                                 is HistoryItem.DayHeader ->
-                                    DayHeader(item.day, item.entries.first().time, onClear = { clearDay(item.entries) }, animateRow(itemsMove))
+                                    DayHeader(
+                                        item.day,
+                                        item.entries.first().time,
+                                        magnetic.operations,
+                                        onClear = { clearDay(item.entries) },
+                                        animateRow(itemsMove),
+                                    )
                                 // Favorites and the other entries are rows of one kind, composed in one
                                 // place, so a row that becomes a favorite or stops being one keeps its
                                 // composition as it moves and changes its look on its own motion.
@@ -409,10 +421,11 @@ private fun LazyItemScope.animateRow(move: Boolean, showsAtOnce: Boolean = false
  * rather than pushing the favorites further away than the entries of a day are from theirs. Each
  * button comes and goes growing and fading in place while the other slides aside, on the fast
  * springs, as small parts of the page. A label that changes fades into the next while its button
- * resizes.
+ * resizes. Each button acts only while [operations] let its touch act, as an entry's tap does.
  */
 @Composable
 private fun FavoritesHeader(
+    operations: Operations,
     foldable: Boolean,
     folded: Boolean,
     hidden: Int,
@@ -440,7 +453,7 @@ private fun FavoritesHeader(
                 animationSpec = spatial,
                 label = "favorites-chevron",
             )
-            TextButton(onClick = onToggle, shapes = ButtonDefaults.shapes()) {
+            SectionButton(operations, onToggle) {
                 AnimatedContent(
                     targetState = folded,
                     transitionSpec = { crossfadeResizing(effects, resize) },
@@ -461,7 +474,7 @@ private fun FavoritesHeader(
             }
         }
         AnimatedVisibility(visible = reorderable || reordering, enter = enter, exit = exit) {
-            TextButton(onClick = onReorder, shapes = ButtonDefaults.shapes()) {
+            SectionButton(operations, onReorder) {
                 AnimatedContent(
                     targetState = reordering,
                     transitionSpec = { crossfadeResizing(effects, resize) },
@@ -474,9 +487,12 @@ private fun FavoritesHeader(
     }
 }
 
-/** A day's header, with a button that deletes the day's entries at once, as one undoable deletion. */
+/**
+ * A day's header, with a button that deletes the day's entries at once, as one undoable deletion,
+ * while [operations] let its touch act.
+ */
 @Composable
-private fun DayHeader(day: LocalDate, sample: Long, onClear: () -> Unit, modifier: Modifier = Modifier) {
+private fun DayHeader(day: LocalDate, sample: Long, operations: Operations, onClear: () -> Unit, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val today = LocalDate.now()
     val label = when (day) {
@@ -489,10 +505,26 @@ private fun DayHeader(day: LocalDate, sample: Long, onClear: () -> Unit, modifie
         }
     }
     SectionHeader(label, modifier) {
-        TextButton(onClick = onClear, shapes = ButtonDefaults.shapes()) {
+        SectionButton(operations, onClear) {
             Text(stringResource(R.string.history_clear_day))
         }
     }
+}
+
+/**
+ * A section header's text button, whose touch is an operation of [operations] as an entry's is, so
+ * it [acts][onClick] only while nothing else on the page is in progress, and its presses refuse the
+ * rest meanwhile.
+ */
+@Composable
+private fun SectionButton(operations: Operations, onClick: () -> Unit, content: @Composable RowScope.() -> Unit) {
+    val touch = rememberPageTouch(operations)
+    TextButton(
+        onClick = touch.unlessBusy(onClick),
+        shapes = ButtonDefaults.shapes(),
+        modifier = Modifier.trackTouch(touch),
+        content = content,
+    )
 }
 
 @Composable
