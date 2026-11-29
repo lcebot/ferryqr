@@ -4,7 +4,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
-import io.github.lcebot.ferryqr.content.Payload
 import io.github.lcebot.ferryqr.openin.OpenInModule
 
 /**
@@ -27,7 +26,7 @@ internal class AppCandidate(val pkg: String, val name: String, val intent: Inten
 class FerryEnv(val context: Context, val ready: Set<String> = OpenInModule.readyApps.value) {
 
     private val installed = HashMap<String, Boolean>()
-    private val rankings = HashMap<Payload, List<Ferry>>()
+    private val rankings = HashMap<ReadContent, List<Ferry>>()
     private val resolutions = HashMap<IntentKey, Resolved>()
     private val candidates = HashMap<List<IntentKey>, List<AppCandidate>>()
 
@@ -43,8 +42,8 @@ class FerryEnv(val context: Context, val ready: Set<String> = OpenInModule.ready
     /** What the app [pkg] is called, or the package itself for one that cannot be seen. */
     internal fun label(pkg: String): String = InstalledApps.labelOrPackage(context, pkg)
 
-    /** The apps [payload] goes to, best first, as [Ferries.rank] orders them. */
-    internal fun rank(payload: Payload): List<Ferry> = rankings.getOrPut(payload) { Ferries.rank(this, payload) }
+    /** The apps [content] goes to, best first, as [Ferries.rank] orders them. */
+    internal fun rank(content: ReadContent): List<Ferry> = rankings.getOrPut(content) { Ferries.rank(this, content) }
 
     /** What the system says about [intent]: the activity it resolves to and every one that matches. */
     internal fun resolved(intent: Intent): Resolved = resolutions.getOrPut(IntentKey(intent)) { PackageQueries.resolved(context, intent) }

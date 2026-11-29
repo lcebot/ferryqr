@@ -14,8 +14,8 @@ import io.github.lcebot.ferryqr.dispatch.Origin
 import io.github.lcebot.ferryqr.dispatch.ReadContent
 import io.github.lcebot.ferryqr.dispatch.Routing
 import io.github.lcebot.ferryqr.history.HistoryStore
+import io.github.lcebot.ferryqr.scan.CameraOutcome
 import io.github.lcebot.ferryqr.scan.Detection
-import io.github.lcebot.ferryqr.scan.Dismissal
 import io.github.lcebot.ferryqr.scan.Engines
 import io.github.lcebot.ferryqr.scan.Found
 import io.github.lcebot.ferryqr.scan.FrozenFrame
@@ -126,7 +126,10 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     private val _confirmation = MutableStateFlow<Confirmation?>(null)
     val confirmation = _confirmation.asStateFlow()
 
-    /** The gallery image being read, given up when the user moves on before it is read. */
+    /**
+     * The gallery image being read, given up when the user moves on before it is read, another
+     * image picked included.
+     */
     private var decoding: Job? = null
 
     private val _sighting = MutableStateFlow<Sighting?>(null)
@@ -148,10 +151,17 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     private var generation = 0L
 
     /**
-     * What the user dismissed last, muted by the analyzer as reading resumes; null after a reset,
+     * What the user moved on from last, muted by the analyzer as reading resumes; null after a reset,
      * which starts reading with nothing muted.
      */
-    private var mutes: Dismissal? = null
+    private var mutes: CameraOutcome? = null
+
+    /**
+     * What the camera offered in the result the user is dealing with, recorded as the result is taken
+     * up and kept as it is through the pick, the routing and the card, until [resume] mutes it. An
+     * image never sets it, so its result leaves the camera's mutes as they are.
+     */
+    private var cameraOutcome: CameraOutcome? = null
 
     /**
      * The analyzer's reports, taken up in order on the main thread, which alone changes the phase
@@ -224,11 +234,22 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         when (report) {
             is LiveReport.Sighted -> _sighting.value = report.sighting
             // A single code read is confirmed on screen before it goes on; several are offered to pick from.
-            is LiveReport.Single -> move(
-                confirmation = Confirmation(report.detection, report.frameWidth, report.frameHeight, report.wasShown),
-            )
-            is LiveReport.Several -> move(Phase.Picking(FrozenFrame(report.frame), report.codes, report.alreadyShown))
-            is LiveReport.LocatedMini -> showMiniCode(report.crop, Origin.CAMERA)
+            is LiveReport.Single -> {
+                cameraOutcome = CameraOutcome(setOf(report.detection.text), miniCode = false)
+                move(confirmation = Confirmation(report.detection, report.frameWidth, report.frameHeight, report.wasShown))
+            }
+            // Every code the picker offers is muted once the user moves on, the one picked or none.
+            is LiveReport.Several -> {
+                cameraOutcome = CameraOutcome(
+                    report.codes.filterIsInstance<Found.Read>().mapTo(HashSet()) { it.detection.text },
+                    miniCode = report.codes.any { it is Found.Located },
+                )
+                move(Phase.Picking(FrozenFrame(report.frame), report.codes, report.alreadyShown))
+            }
+            is LiveReport.LocatedMini -> {
+                cameraOutcome = CameraOutcome(emptySet(), miniCode = true)
+                showMiniCode(report.crop, Origin.CAMERA)
+            }
         }
     }
 
@@ -349,21 +370,14 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Back to scanning, muting what the phase left showed: the codes of a card or of the picker,
-     * and a mini program code the camera saw, so it is not offered again while it stays in view.
-     * Reading starts over, as the generation was raised when the phase left scanning.
+     * Back to scanning, muting what the camera offered in the result the user leaves, so none of its
+     * codes is offered again while it stays in view. Reading starts over, as the generation was
+     * raised when the phase left scanning.
      */
     fun resume() {
-        val left = _phase.value
-        val shown = (left as? Phase.Showing)?.source
-        val dismissed = when {
-            shown is CardSource.Read -> setOf(shown.content.text)
-            left is Phase.Picking -> left.codes.filterIsInstance<Found.Read>().mapTo(HashSet()) { it.detection.text }
-            else -> emptySet()
-        }
-        val miniCode = shown is CardSource.LocatedMini && shown.origin == Origin.CAMERA
-        // Dismissing nothing leaves what is muted as it is, and after a reset, nothing muted.
-        if (dismissed.isNotEmpty() || miniCode) mutes = Dismissal(dismissed, miniCode)
+        // Without a camera outcome, what is muted stays as it is, and after a reset, nothing is muted.
+        cameraOutcome?.let { mutes = it }
+        cameraOutcome = null
         camera.startScan(force = false)
         decoding?.cancel()
         forgetCards()
@@ -372,7 +386,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
 
     /**
      * For a scanner that keeps failing: back to the base zoom even if the user zoomed, forget the
-     * codes that were just dismissed, and bind the camera again. No frame is read until the new
+     * codes the user just moved on from, and bind the camera again. No frame is read until the new
      * camera's picture shows, since the camera on its way out would still show the codes forgotten;
      * the first frame read after that starts with nothing muted.
      */
@@ -383,6 +397,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         decoding?.cancel()
         forgetCards()
         mutes = null
+        cameraOutcome = null
         camera.requestReset()
         move(Phase.Scanning, null)
         message(R.string.reset_done)
@@ -393,7 +408,9 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun decodeImage(uri: Uri) {
-        if (_phase.value == Phase.Decoding) return
+        // The image picked last is the one read: an earlier one still being read is given up, and
+        // its read lets the image go as it is cancelled.
+        decoding?.cancel()
         // A confirmation not yet handed on would route its code from under the image, and one
         // already handed on was held for the scanner the image replaces.
         move(Phase.Decoding, null)

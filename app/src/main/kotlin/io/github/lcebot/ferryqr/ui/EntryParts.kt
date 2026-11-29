@@ -1,0 +1,468 @@
+@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+
+package io.github.lcebot.ferryqr.ui
+
+import androidx.annotation.DrawableRes
+import androidx.annotation.StringRes
+import androidx.collection.intListOf
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.DragInteraction
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.DropdownMenuGroup
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenuPopup
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.ListItemElevation
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.MaterialShapes
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorPosition
+import androidx.compose.material3.MenuDefaults
+import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.Text
+import androidx.compose.material3.toShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.WindowInfo
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.LineBreak
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import io.github.lcebot.ferryqr.R
+import io.github.lcebot.ferryqr.dispatch.ContentNames
+import io.github.lcebot.ferryqr.history.FavoriteShortcuts
+import io.github.lcebot.ferryqr.history.HistoryEntry
+import java.text.BreakIterator
+import kotlin.math.roundToInt
+
+/*
+ * The parts the history's rows and the favorites' tiles share: how an entry is named and shown, its
+ * swipe with what it shows behind the entry, its long-press menu, and how far it flies to leave.
+ */
+
+/**
+ * The names [entry] is shown by: [listed], as the history lists hold them, or else those the process
+ * keeps, for an entry the lists do not hold as it is, such as a tile fading out once deleted. Those
+ * were kept when the lists held the entry, as a rule, so it is seldom named again on the main thread.
+ */
+@Composable
+internal fun rememberNames(entry: HistoryEntry, listed: ContentNames?): ContentNames {
+    val context = LocalContext.current
+    val languages = LocalConfiguration.current.locales
+    return listed ?: remember(entry.text, entry.format, entry.label, languages) { entry.content.names(context, entry.label) }
+}
+
+/**
+ * An entry's [icon] on its avatar. Favorites take the tertiary colour, so they stay apart from the
+ * history at a glance. A lifted row or tile turns tertiary container itself, which a favorite's
+ * avatar then blends into, leaving its icon in on tertiary container, the colour a reorderable list
+ * gives a dragged item's icon.
+ */
+@Composable
+internal fun EntryAvatar(@DrawableRes icon: Int, favorite: Boolean) {
+    val colors = MaterialTheme.colorScheme
+    val container by animateColorAsState(
+        if (favorite) colors.tertiaryContainer else colors.primaryContainer,
+        MaterialTheme.motionScheme.fastEffectsSpec(),
+        label = "entry-icon-container",
+    )
+    val onContainer by animateColorAsState(
+        if (favorite) colors.onTertiaryContainer else colors.onPrimaryContainer,
+        MaterialTheme.motionScheme.fastEffectsSpec(),
+        label = "entry-icon",
+    )
+    Box(
+        modifier = Modifier
+            .size(ENTRY_AVATAR)
+            .clip(MaterialShapes.Cookie4Sided.toShape())
+            .background(container),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(painterResource(icon), contentDescription = null, tint = onContainer, modifier = Modifier.size(20.dp))
+    }
+}
+
+/** The avatar's side, a list item's leading avatar. */
+internal val ENTRY_AVATAR = 40.dp
+
+/** An entry's [title] on two lines at most, broken anywhere when it has no spaces to break at. */
+@Composable
+internal fun EntryTitle(title: String) {
+    val anywhere = remember(title) { breakAnywhere(title) }
+    Text(
+        anywhere ?: title,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+        // Greedy, so the first line fills before the second starts.
+        style = if (anywhere != null) LocalTextStyle.current.copy(lineBreak = LineBreak.Simple) else LocalTextStyle.current,
+    )
+}
+
+/**
+ * Interactions that give a list item its dragged look, from the expressive list's reorder tokens,
+ * while [lifted], as a drag interaction does.
+ */
+@Composable
+internal fun rememberLiftedInteraction(lifted: Boolean): MutableInteractionSource {
+    val interactions = remember { MutableInteractionSource() }
+    var start by remember { mutableStateOf<DragInteraction.Start?>(null) }
+    LaunchedEffect(lifted) {
+        if (lifted && start == null) {
+            start = DragInteraction.Start().also { interactions.emit(it) }
+        } else if (!lifted) {
+            start?.let { interactions.emit(DragInteraction.Stop(it)) }
+            start = null
+        }
+    }
+    return interactions
+}
+
+/**
+ * [topFavorite] is the content of the favorite at the top, which has nowhere higher to move.
+ * [onNameAndFavorite] names an entry as it becomes a favorite, offered only while [namesFavorites]
+ * is off, since favoriting asks for the name by itself while it is on. [onDelete] returns the id of
+ * the undo session that holds the entry deleted, or 0 when none does.
+ */
+internal class EntryActions(
+    val onOpen: (HistoryEntry) -> Unit,
+    val onFavorite: (HistoryEntry, Boolean) -> Unit,
+    val namesFavorites: Boolean,
+    val onNameAndFavorite: (HistoryEntry) -> Unit,
+    val onShortcut: (HistoryEntry, Boolean) -> Unit,
+    val shortcutsFull: Boolean,
+    val onRename: (HistoryEntry) -> Unit,
+    val onDelete: (HistoryEntry) -> Long,
+    val topFavorite: String?,
+    val onMoveToTop: (HistoryEntry) -> Unit,
+)
+
+/**
+ * The elevation a row or a tile takes while swiped, a list item's dragged elevation, and so how far
+ * past the window's edge an entry flying off goes on: as far as the shadow of a raised entry reaches
+ * out from it, so no rim of that shadow is left at the edge while what the swipe showed behind the
+ * entry fades.
+ */
+internal val RAISED_ELEVATION: Dp get() = ListItemDefaults.elevation().draggedElevation
+
+/**
+ * The elevation of a row's or a tile's list item. While [raised], held apart by its swipe, it takes
+ * [RAISED_ELEVATION], so its shadow keeps it apart from the entries of the same colour it passes
+ * over. A lifted entry takes the dragged elevation, which is the same, so a swipe and a lift never
+ * pull it two ways; the list item moves between its elevations on its own spatial motion.
+ */
+internal fun entryElevation(raised: Boolean): ListItemElevation =
+    ListItemDefaults.elevation(elevation = if (raised) RAISED_ELEVATION else 0.dp)
+
+/**
+ * How far an entry laid out at [place] travels toward [side], right when positive, to leave
+ * [window]: from where it is laid out to the window's edge on that side, which covers the list's
+ * margins and any system bar beside the list, and on by [shadow]. Rows and tiles fly off alike by
+ * this. An entry that is not laid out has nowhere to fly from, and goes nowhere.
+ */
+internal fun flyDistance(place: LayoutCoordinates?, side: Float, window: WindowInfo, shadow: Float): Float {
+    if (place == null || !place.isAttached) return 0f
+    val left = place.positionInWindow().x
+    val toEdge = if (side > 0f) window.containerSize.width - left else left + place.size.width
+    return toEdge.coerceAtLeast(0f) + shadow
+}
+
+/**
+ * An entry's long-press menu: whether it is [expanded], and [at] where the latest touch on the entry
+ * went down, which the menu reads only as it opens, so a touch, as each scroll starts with, composes
+ * nothing again.
+ */
+@Stable
+internal class EntryMenuState {
+    var expanded by mutableStateOf(false)
+    var at = Offset.Zero
+}
+
+/**
+ * An entry that swipes as a notification does, for a row or a tile, which gives its own [content]
+ * and [shape]. Behind the content, what the swipe shows takes the entry's shape, leans as far as
+ * [magnet] leans it, and fades as the swipe's backdrop does; the content moves by the swipe's shift
+ * and the entry's lean, on whole pixels, and is hidden once its swipe has
+ * [vanished][EntrySwipe.vanished]. The entry's [menu] opens where the touch went down, while
+ * [menuShown]. [modifier] comes before the swipe's gestures and [gestures] after them, so the
+ * entry's own gestures see each touch before the swipe does. [swipeEnabled] is false where the entry
+ * takes no swipes.
+ */
+@Composable
+internal fun SwipeableEntry(
+    entry: HistoryEntry,
+    swipe: EntrySwipe,
+    magnet: Magnet,
+    shape: Shape,
+    menu: EntryMenuState,
+    actions: EntryActions,
+    modifier: Modifier = Modifier,
+    swipeEnabled: Boolean = true,
+    gestures: Modifier = Modifier,
+    menuShown: Boolean = true,
+    content: @Composable () -> Unit,
+) {
+    Box(
+        modifier
+            .trackTouch { menu.at = it }
+            .entrySwipe(swipe, swipeEnabled)
+            .then(gestures),
+    ) {
+        SwipeBackground(
+            swipe.direction,
+            swipe.armed,
+            swipe.becomesFavorite,
+            shape,
+            Modifier.matchParentSize().graphicsLayer {
+                translationX = onWholePixels(magnet.backdrop.value.value)
+                alpha = swipe.backdrop.value
+            },
+        )
+        Box(
+            Modifier.graphicsLayer {
+                translationX = onWholePixels(swipe.shift.value.value + magnet.lean.value.value)
+                alpha = if (swipe.vanished) 0f else 1f
+            },
+        ) {
+            content()
+        }
+        EntryMenu(
+            entry = entry,
+            at = { menu.at },
+            expanded = menu.expanded && menuShown,
+            onDismiss = { menu.expanded = false },
+            actions = actions,
+        )
+    }
+}
+
+/**
+ * Shown behind a row being swiped. Once letting go would act, the icon grows and the colours turn
+ * to those of the result: the error colours for deleting, the tertiary colours favorites use for a
+ * new favorite, and the primary colours of other entries for one that stops being a favorite.
+ */
+@Composable
+private fun SwipeBackground(
+    direction: SwipeToDismissBoxValue,
+    armed: Boolean,
+    becomesFavorite: Boolean,
+    shape: Shape,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val (armedContainer, armedContent) = when {
+        direction == SwipeToDismissBoxValue.EndToStart -> colors.errorContainer to colors.onErrorContainer
+        becomesFavorite -> colors.tertiaryContainer to colors.onTertiaryContainer
+        else -> colors.primaryContainer to colors.onPrimaryContainer
+    }
+    val container by animateColorAsState(
+        if (armed) armedContainer else colors.surfaceContainerHighest,
+        MaterialTheme.motionScheme.fastEffectsSpec(),
+        label = "swipe-container",
+    )
+    val content by animateColorAsState(
+        if (armed) armedContent else colors.onSurfaceVariant,
+        MaterialTheme.motionScheme.fastEffectsSpec(),
+        label = "swipe-icon",
+    )
+    val scale by animateFloatAsState(
+        if (armed) 1.25f else 1f,
+        MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "swipe-scale",
+    )
+    val (alignment, icon) = when (direction) {
+        SwipeToDismissBoxValue.StartToEnd ->
+            Alignment.CenterStart to if (becomesFavorite) R.drawable.ic_star_filled else R.drawable.ic_star
+        SwipeToDismissBoxValue.EndToStart -> Alignment.CenterEnd to R.drawable.ic_delete
+        SwipeToDismissBoxValue.Settled -> null to null
+    }
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(if (alignment == null) Color.Transparent else container)
+            .padding(horizontal = 24.dp),
+        contentAlignment = alignment ?: Alignment.Center,
+    ) {
+        if (icon != null) {
+            Icon(
+                painterResource(icon),
+                contentDescription = null,
+                tint = content,
+                modifier = Modifier.scale(scale),
+            )
+        }
+    }
+}
+
+/** Where each touch on the modified element goes down, so a menu it opens can open there. */
+internal fun Modifier.trackTouch(onDown: (Offset) -> Unit): Modifier = pointerInput(Unit) {
+    awaitEachGesture { onDown(awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial).position) }
+}
+
+/**
+ * The long-press menu, in the grouped expressive style: what to do with the entry, then deleting it.
+ * It opens at where [at] gives, where the long press touched the entry, as a context menu opens at
+ * its pointer: from there toward the end and downward, or toward the start or upward where there is
+ * no room.
+ */
+@Composable
+private fun EntryMenu(entry: HistoryEntry, at: () -> Offset, expanded: Boolean, onDismiss: () -> Unit, actions: EntryActions) {
+    val position = remember(at) {
+        MenuAnchorPosition.Custom(
+            xCandidates = {
+                val x = anchorBounds.left + at().x.roundToInt()
+                if (layoutDirection == LayoutDirection.Ltr) intListOf(x, x - menuSize.width) else intListOf(x - menuSize.width, x)
+            },
+            yCandidates = {
+                val y = anchorBounds.top + at().y.roundToInt()
+                intListOf(y, y - menuSize.height)
+            },
+        )
+    }
+    DropdownMenuPopup(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        popupPositionProvider = MenuDefaults.rememberDropdownMenuPopupPositionProvider(position),
+    ) {
+        val keep = buildList {
+            if (entry.favorite) {
+                add(MenuEntry(R.string.favorite_remove, R.drawable.ic_star_filled) { actions.onFavorite(entry, false) })
+                add(MenuEntry(R.string.rename, R.drawable.ic_edit) { actions.onRename(entry) })
+                if (entry.text != actions.topFavorite) {
+                    add(MenuEntry(R.string.favorite_move_top, R.drawable.ic_vertical_align_top) { actions.onMoveToTop(entry) })
+                }
+                if (entry.shortcut) {
+                    add(MenuEntry(R.string.shortcut_remove, R.drawable.ic_app_shortcut) { actions.onShortcut(entry, false) })
+                } else {
+                    // A full set stays visible but disabled, so the limit explains itself.
+                    add(
+                        MenuEntry(
+                            R.string.shortcut_add,
+                            R.drawable.ic_app_shortcut,
+                            enabled = !actions.shortcutsFull,
+                            note = if (actions.shortcutsFull) R.string.shortcut_full else null,
+                        ) { actions.onShortcut(entry, true) },
+                    )
+                }
+            } else {
+                add(MenuEntry(R.string.favorite, R.drawable.ic_star) { actions.onFavorite(entry, true) })
+                if (!actions.namesFavorites) {
+                    add(MenuEntry(R.string.rename_and_favorite, R.drawable.ic_edit) { actions.onNameAndFavorite(entry) })
+                }
+                add(MenuEntry(R.string.rename, R.drawable.ic_edit) { actions.onRename(entry) })
+            }
+        }
+        DropdownMenuGroup(shapes = MenuDefaults.groupShape(0, 2)) {
+            keep.forEachIndexed { index, item ->
+                MenuRow(item, MenuDefaults.itemShape(index, keep.size).shape, onDismiss)
+            }
+        }
+        Spacer(Modifier.height(MenuDefaults.GroupSpacing))
+        DropdownMenuGroup(shapes = MenuDefaults.groupShape(1, 2)) {
+            MenuRow(
+                MenuEntry(R.string.delete, R.drawable.ic_delete) { actions.onDelete(entry) },
+                MenuDefaults.itemShape(0, 1).shape,
+                onDismiss,
+                destructive = true,
+            )
+        }
+    }
+}
+
+/** [note] explains why an item is disabled. */
+private class MenuEntry(
+    @StringRes val label: Int,
+    @DrawableRes val icon: Int,
+    val enabled: Boolean = true,
+    @StringRes val note: Int? = null,
+    val run: () -> Unit,
+)
+
+@Composable
+private fun MenuRow(item: MenuEntry, shape: Shape, onDismiss: () -> Unit, destructive: Boolean = false) {
+    val colors = if (destructive) {
+        MenuDefaults.itemColors(
+            textColor = MaterialTheme.colorScheme.error,
+            leadingIconColor = MaterialTheme.colorScheme.error,
+        )
+    } else {
+        MenuDefaults.itemColors()
+    }
+    val noteRes = item.note
+    val note: (@Composable () -> Unit)? = if (noteRes == null) null else {
+        { Text(stringResource(noteRes, FavoriteShortcuts.MAX)) }
+    }
+    DropdownMenuItem(
+        onClick = {
+            onDismiss()
+            item.run()
+        },
+        text = { Text(stringResource(item.label)) },
+        shape = shape,
+        enabled = item.enabled,
+        supportingText = note,
+        leadingIcon = {
+            Icon(painterResource(item.icon), contentDescription = null, modifier = Modifier.size(MenuDefaults.LeadingIconSize))
+        },
+        colors = colors,
+    )
+}
+
+/**
+ * [text] with a break allowed between any two characters, or null when it breaks well as it is. Text
+ * without spaces, such as a link, a key or an account name, can otherwise break only at the few
+ * places a line breaker finds in it, as after a colon or a slash, which leaves a short piece alone on
+ * the first line and pushes the rest to the second, where it is cut off. Text with spaces breaks
+ * between its words, and Chinese text between any two characters already, keeping its rules for
+ * punctuation, so both are left alone.
+ */
+internal fun breakAnywhere(text: String): String? {
+    if (text.any { it.isWhitespace() }) return null
+    if (text.codePoints().anyMatch { Character.UnicodeScript.of(it) == Character.UnicodeScript.HAN }) return null
+    val characters = BreakIterator.getCharacterInstance().apply { setText(text) }
+    return buildString {
+        var start = characters.first()
+        var end = characters.next()
+        while (end != BreakIterator.DONE) {
+            if (start > 0) append(ZERO_WIDTH_SPACE)
+            append(text, start, end)
+            start = end
+            end = characters.next()
+        }
+    }
+}
+
+private const val ZERO_WIDTH_SPACE = '\u200B'

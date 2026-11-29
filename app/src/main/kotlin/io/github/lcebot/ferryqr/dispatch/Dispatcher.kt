@@ -32,7 +32,7 @@ import kotlin.coroutines.cancellation.CancellationException
  * built from the same routing, so it offers the apps the content was routed to.
  */
 class Routing internal constructor(
-    internal val payload: Payload,
+    internal val content: ReadContent,
     internal val ranked: List<Pair<Ferry, Reach>>,
     internal val apps: List<AppCandidate>,
     internal val picture: Bitmap?,
@@ -55,8 +55,8 @@ object Dispatcher {
         return try {
             val apps = chain?.let(env::apps).orEmpty()
             Routing(
-                payload = payload,
-                ranked = env.rank(payload).map { it to it.reach(env, origin) },
+                content = content,
+                ranked = env.rank(content).map { it to it.reach(env, origin) },
                 apps = apps,
                 picture = (payload as? MiniProgramPayload)?.let { CodeDrawings.mini(it.raw) },
                 launches = launches(chain, apps),
@@ -64,7 +64,7 @@ object Dispatcher {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Routing(payload, ranked = emptyList(), apps = emptyList(), picture = null, launches = launches(chain, emptyList()))
+            Routing(content, ranked = emptyList(), apps = emptyList(), picture = null, launches = launches(chain, emptyList()))
         }
     }
 
@@ -92,11 +92,11 @@ object Dispatcher {
      * has worked out. Returns false when nothing claimed it, in which case the caller shows a result
      * card instead.
      */
-    fun autoLaunch(activity: Activity, routing: Routing): Boolean = routing.launches && when (val payload = routing.payload) {
+    fun autoLaunch(activity: Activity, routing: Routing): Boolean = routing.launches && when (val payload = routing.content.payload) {
         // A link that several apps besides the browsers open goes to the system, which asks which
         // to use, unless it belongs to a general app.
         is WebPayload -> ferry(activity, payload, routing) {
-            ActiveFerries.claimant(payload)?.general != true && Launch.nonBrowser(it, payload.url)
+            ActiveFerries.claimant(routing.content)?.general != true && Launch.nonBrowser(it, payload.url)
         }
         // The system also takes an app link that several apps open, or an intent URI's fallback page.
         is SchemePayload -> ferry(activity, payload, routing) { Launch.scheme(it, payload.uri, payload.scheme) }

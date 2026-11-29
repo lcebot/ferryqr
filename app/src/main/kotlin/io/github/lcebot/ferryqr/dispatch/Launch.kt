@@ -7,7 +7,6 @@ import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.net.wifi.WifiManager
 import android.net.wifi.WifiNetworkSuggestion
 import android.os.Build
@@ -39,11 +38,7 @@ internal object Launch {
     fun scheme(activity: Activity, uri: String, scheme: String): Boolean {
         val intent = Intents.scheme(uri, scheme) ?: return false
         if (start(activity, intent)) return true
-        if (scheme != "intent") return false
-        val fallbackUri = intent.getStringExtra("browser_fallback_url")?.let(Uri::parse)
-            ?.takeIf { it.scheme.equals("https", true) || it.scheme.equals("http", true) }
-            ?: return false
-        return start(activity, Intents.browsable(fallbackUri))
+        return Intents.fallback(intent)?.let { start(activity, it) } == true
     }
 
     /** Whether the phone has an eSIM it can add profiles to. */

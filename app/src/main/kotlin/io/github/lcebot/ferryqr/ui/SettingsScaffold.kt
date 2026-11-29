@@ -92,9 +92,10 @@ internal fun TabbedSettingsPage(
     val haptics = rememberHaptics()
     val pager = rememberPagerState { tabs.size }
     val scope = rememberCoroutineScope()
-    // A tapped tab moves the page on the theme's spring, and the indicator heads for the page the
-    // pager is going to, so both set off together rather than the indicator waiting for halfway.
-    val pageSpec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
+    // A tapped tab moves a whole page across, which takes the theme's slow spring as other motion
+    // across the full window does. The indicator heads for the page the pager is going to, so both
+    // set off together rather than the indicator waiting for halfway.
+    val pageSpec = MaterialTheme.motionScheme.slowSpatialSpec<Float>()
     // The top bar keeps one colour as it collapses, since the tabs under it, which do not change
     // theirs, would otherwise part from it; the tabs' own divider marks where the content begins.
     val surface = MaterialTheme.colorScheme.surface

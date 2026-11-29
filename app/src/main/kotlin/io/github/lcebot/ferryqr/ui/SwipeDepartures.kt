@@ -20,7 +20,9 @@ import kotlinx.coroutines.withContext
  * it brings back, and each takes up its swipe again, whether it is composed again or was still
  * composed as it faded out, and flies back into its place from where it went, in [scope], the
  * list's. One brought back stays until it lands or a finger catches it, or else until a later
- * session ends, as one brought back out of view never comes into view to fly back.
+ * session ends, as one brought back out of view never comes into view to fly back. Rows and tiles
+ * alike learn from it alone where an entry stands, through [presenceOf], and which swipe it takes
+ * up, through [swipeFor].
  */
 @Stable
 internal class SwipeDepartures(private val scope: CoroutineScope) {
@@ -38,14 +40,18 @@ internal class SwipeDepartures(private val scope: CoroutineScope) {
         if (session != 0L) departed[key] = Departure.Away(swipe, session)
     }
 
-    /** Whether the entry with content [key] was swiped away and deleted, and undoing can still bring it back or is bringing it back. */
-    fun isDeparted(key: String): Boolean = key in departed
+    /**
+     * The swipe for the entry with content [key] to take up as it is composed: the one it flies back
+     * with, from when undoing brings it back until it lands, or else a fresh one.
+     */
+    fun swipeFor(key: String): EntrySwipe = (departed[key] as? Departure.Returning)?.swipe ?: EntrySwipe()
 
-    /** The swipe the entry with content [key] flies back with, from when undoing brings it back until it lands. */
-    fun returning(key: String): EntrySwipe? = (departed[key] as? Departure.Returning)?.swipe
-
-    /** Whether [swipe] is the one the entry with content [key] flies back with. */
-    fun isReturning(key: String, swipe: EntrySwipe): Boolean = returning(key) === swipe
+    /** Where the entry with content [key] stands, as rows and tiles alike show it. */
+    fun presenceOf(key: String): Presence = when (departed[key]) {
+        null -> Presence.Normal
+        is Departure.Away -> Presence.Away
+        is Departure.Returning -> Presence.Returning
+    }
 
     /**
      * Follows [undo], the view model's undo state, until cancelled. Each state is taken as it is
@@ -121,6 +127,13 @@ internal class SwipeDepartures(private val scope: CoroutineScope) {
         }
     }
 }
+
+/**
+ * Where an entry stands with the swipes that take entries away: [Normal] in its place or on its own,
+ * [Away] swiped away and deleted while undoing can bring it back, or [Returning], brought back by
+ * undo and flying back into its place, or waiting its turn to, until it lands.
+ */
+internal enum class Presence { Normal, Away, Returning }
 
 /** An entry swiped away and deleted: its [swipe], and the undo [session] that deleted it. */
 private sealed interface Departure {

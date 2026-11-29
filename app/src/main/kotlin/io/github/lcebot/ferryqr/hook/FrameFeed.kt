@@ -13,10 +13,14 @@ import io.github.lcebot.ferryqr.generate.CodeType
 import java.nio.ByteBuffer
 import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.concurrent.thread
 import kotlin.math.max
 import kotlin.math.min
 
-/** How long an armed feed waits for the scanner's camera to deliver its first frame. */
+/**
+ * How long an armed feed waits to feed its first frame, while the scanner's camera starts and a
+ * picture is decoded.
+ */
 private const val WAIT_MS = 8_000L
 
 /** How long frames are replaced once the first one was; a scanner reads a clean code in far less. */
@@ -55,20 +59,44 @@ internal object FrameFeed {
     private class PreviewAnswer(val bufferSize: Int, val preview: Preview?)
 
     private sealed interface Source {
-        fun render(g: Geometry): ByteArray
+        /** The luma plane showing the code, or null when there is nothing to show after all. */
+        fun render(g: Geometry): ByteArray?
     }
 
-    private class Session(private val source: Source, val expiresAt: Long) {
+    /**
+     * What one handoff feeds. Its frames are drawn as the camera delivers them, on the thread the app
+     * has it deliver on, which with the old camera API is often the app's main thread; so the costly
+     * part, decoding a picture, runs on a thread of its own from the moment the handoff is armed.
+     * The feed window starts with the first frame fed, so time spent waiting for the camera or the
+     * picture does not shorten it.
+     */
+    private class Session(private val source: Source, private val expiresAt: Long) {
+        /** When the feed window ends, or 0 until a frame is first fed. */
         @Volatile
-        var feedUntil = 0L
+        private var feedUntil = 0L
         private val lumas = ConcurrentHashMap<Geometry, ByteArray>()
         private val buffers = ConcurrentHashMap<Geometry, ByteBuffer>()
 
-        fun luma(g: Geometry): ByteArray = lumas.getOrPut(g) { source.render(g) }
+        /** Whether frames may still be fed: while the first is awaited, then for the feed window. */
+        fun live(now: Long): Boolean = when (val until = feedUntil) {
+            0L -> now <= expiresAt
+            else -> now <= until
+        }
+
+        /**
+         * Null when the source has nothing to show yet, or ever, which leaves the camera's frame as
+         * it is and the feed window unstarted.
+         */
+        fun luma(g: Geometry): ByteArray? =
+            (lumas[g] ?: source.render(g)?.let { lumas.putIfAbsent(g, it) ?: it })?.also {
+                if (feedUntil == 0L) feedUntil = SystemClock.uptimeMillis() + FEED_MS
+            }
 
         /** Direct, like the camera's own buffers, for native readers that take its address. */
-        fun buffer(g: Geometry): ByteBuffer =
-            buffers.getOrPut(g) { ByteBuffer.allocateDirect(g.length).apply { put(luma(g)); rewind() } }
+        fun buffer(g: Geometry): ByteBuffer? = buffers[g] ?: luma(g)?.let { luma ->
+            val made = ByteBuffer.allocateDirect(g.length).apply { put(luma); rewind() }
+            buffers.putIfAbsent(g, made) ?: made
+        }
     }
 
     /** A QR symbol, one entry per module, scaled up by whole pixels so module edges stay sharp. */
@@ -96,9 +124,55 @@ internal object FrameFeed {
         }
     }
 
-    /** A grayscale picture, scaled bilinearly since it is a photo rather than a grid of modules. */
-    private class Picture(private val width: Int, private val height: Int, private val luma: ByteArray) : Source {
-        override fun render(g: Geometry): ByteArray {
+    /**
+     * A picture handed off as [jpeg], shown in grayscale and scaled bilinearly since it is a photo
+     * rather than a grid of modules. It is decoded on a thread of its own as soon as it is made, so
+     * the decoding and its garbage fall neither on the app's main thread, which answers the handoff
+     * and may deliver the camera's frames, nor into the feed window.
+     */
+    private class Picture(jpeg: ByteArray) : Source {
+        private class Gray(val width: Int, val height: Int, val luma: ByteArray)
+
+        /**
+         * Null until the decoding is done, and for good when it fails, so frames pass unchanged
+         * meanwhile.
+         */
+        @Volatile
+        private var gray: Gray? = null
+
+        init {
+            thread(isDaemon = true, name = "FerryQR picture") { gray = decode(jpeg) }
+        }
+
+        private fun decode(jpeg: ByteArray): Gray? = try {
+            val bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
+            if (bitmap == null) {
+                HookLog.w("handed-off picture cannot be decoded")
+                null
+            } else {
+                val w = bitmap.width
+                val h = bitmap.height
+                val pixels = IntArray(w * h)
+                bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+                bitmap.recycle()
+                // BT.601 luma, the weights camera YUV uses.
+                val luma = ByteArray(w * h) { i ->
+                    val p = pixels[i]
+                    ((77 * ((p shr 16) and 0xFF) + 150 * ((p shr 8) and 0xFF) + 29 * (p and 0xFF)) shr 8).toByte()
+                }
+                Gray(w, h, luma)
+            }
+        } catch (t: Throwable) {
+            // Kept as no picture, so a failure is logged once and never thrown into the app.
+            HookLog.w("handed-off picture cannot be decoded", t)
+            null
+        }
+
+        override fun render(g: Geometry): ByteArray? {
+            val picture = gray ?: return null
+            val width = picture.width
+            val height = picture.height
+            val luma = picture.luma
             val out = ByteArray(g.length)
             out.fill(LIGHT)
             val scale = min(g.width, g.height) * PICTURE_FRACTION / max(width, height)
@@ -134,7 +208,9 @@ internal object FrameFeed {
 
     /**
      * Feeds either a QR code of [text] or the JPEG [image]. Returns whether frames will be fed;
-     * false when the text does not fit a QR code or the picture cannot be decoded.
+     * false when the text does not fit a QR code or the picture's header does not read as an image.
+     * A picture is decoded only after this returns, so one whose header reads but whose pixels then
+     * cannot be decoded returns true and feeds nothing, which only the log tells.
      */
     fun arm(text: String?, image: ByteArray?): Boolean {
         val source = when {
@@ -165,30 +241,20 @@ internal object FrameFeed {
         return Symbol(modules, dark)
     }
 
+    /**
+     * The picture of [jpeg], once its header reads as an image. This runs on the app's main thread,
+     * so only the header is read here, and the pixels are decoded on the picture's own thread.
+     */
     private fun picture(jpeg: ByteArray): Source? {
-        val bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: return null
-        val w = bitmap.width
-        val h = bitmap.height
-        val pixels = IntArray(w * h)
-        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
-        bitmap.recycle()
-        // BT.601 luma, the weights camera YUV uses.
-        val luma = ByteArray(w * h) { i ->
-            val p = pixels[i]
-            ((77 * ((p shr 16) and 0xFF) + 150 * ((p shr 8) and 0xFF) + 29 * (p and 0xFF)) shr 8).toByte()
-        }
-        return Picture(w, h, luma)
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, bounds)
+        return if (bounds.outWidth > 0 && bounds.outHeight > 0) Picture(jpeg) else null
     }
 
-    /** The armed session, starting its feed window on the first frame and ending it after. */
+    /** The armed session while it may still feed frames, letting it go once it may not. */
     private fun active(): Session? {
         val s = session ?: return null
-        val now = SystemClock.uptimeMillis()
-        val live = when (val until = s.feedUntil) {
-            0L -> (now <= s.expiresAt).also { if (it) s.feedUntil = now + FEED_MS }
-            else -> now <= until
-        }
-        if (live) return s
+        if (s.live(SystemClock.uptimeMillis())) return s
         synchronized(this) { if (session === s) session = null }
         return null
     }
@@ -198,7 +264,7 @@ internal object FrameFeed {
         val s = active() ?: return
         try {
             val preview = preview(camera, data.size) ?: return
-            val luma = s.luma(preview.luma)
+            val luma = s.luma(preview.luma) ?: return
             System.arraycopy(luma, 0, data, 0, luma.size)
             // Callback buffers may be allocated larger than the frame; the rest is not image data.
             data.fill(NEUTRAL_CHROMA, luma.size, preview.frameSize)
@@ -247,7 +313,7 @@ internal object FrameFeed {
             val plane = image.planes.firstOrNull() ?: return
             if (plane.pixelStride != 1 || !CameraHooks.watchPlane(plane.javaClass)) return
             val g = Geometry(image.width, image.height, plane.rowStride, plane.buffer.capacity())
-            val substitute = s.buffer(g).duplicate()
+            val substitute = s.buffer(g)?.duplicate() ?: return
             synchronized(substitutes) { substitutes[plane] = substitute }
         } catch (t: Throwable) {
             HookLog.w("image feed failed", t)

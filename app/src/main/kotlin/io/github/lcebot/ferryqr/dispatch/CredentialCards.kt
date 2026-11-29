@@ -55,7 +55,7 @@ internal fun Cards.passkey(context: Context, payload: FidoPayload, scannedAt: Lo
  * keys by hand; otherwise adding the key leads. The link itself can be copied and shared like
  * any other, with a note on what it gives away.
  */
-internal fun Cards.otp(env: FerryEnv, payload: OtpPayload, origin: Origin): CardBody {
+internal fun Cards.otp(env: FerryEnv, content: ReadContent, payload: OtpPayload, origin: Origin): CardBody {
     val context = env.context
     val key = payload.key
     val sensitive = payload.sensitiveKind != null
@@ -63,7 +63,7 @@ internal fun Cards.otp(env: FerryEnv, payload: OtpPayload, origin: Origin): Card
     // manifest queries for are visible, otpauth among them.
     val addable = env.resolved(Intents.link(payload.raw)).matches.isNotEmpty()
     // The authenticator the link goes to without asking is named; among several, the system asks.
-    val authenticator = env.rank(payload)
+    val authenticator = env.rank(content)
     val rows = buildList {
         key.issuer?.let { add(context.getString(R.string.otp_issuer) to it) }
         key.account?.let { add(context.getString(R.string.otp_account) to it) }

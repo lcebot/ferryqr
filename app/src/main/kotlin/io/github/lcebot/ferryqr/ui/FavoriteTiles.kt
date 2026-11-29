@@ -66,21 +66,8 @@ internal fun tileChrome(layoutDirection: LayoutDirection): Dp {
 /** Columns of the grid are at least this wide, which makes four across a phone held upright. */
 internal val GRID_COLUMN = 80.dp
 
-/** How far past the edge of the favorites a swiped tile flies, beyond the list's margin and the system bars. */
-private val FLY_MARGIN = 48.dp
-
 /** The group the tiles form for a swipe. */
 internal const val TILES_GROUP = "favorites:tiles"
-
-/**
- * How far a tile at [spot] swiped toward [side] travels to leave past the edge of the favorites,
- * [available] wide, and [margin] beyond.
- */
-private fun flyDistance(spot: TileSpot?, side: Float, available: Int, rtl: Boolean, margin: Float): Float {
-    if (spot == null) return 0f
-    val left = if (rtl) available - spot.x - spot.width else spot.x
-    return (if (side > 0f) available - left else left + spot.width) + margin
-}
 
 /**
  * The favorites as tiles. A tap opens one, and a swipe deletes it or takes it out of the favorites
@@ -89,13 +76,14 @@ private fun flyDistance(spot: TileSpot?, side: Float, available: Int, rtl: Boole
  * the place of the tile it is held over, [session] keeping the order once it is let go. Tiles
  * slide into their new places, and come and go fading and growing or shrinking, on the theme's
  * motion. [namesOf] gives the names the history lists show an entry by, as each tile shows it.
- * A tile let go glides into its place on [settleSpec], the spec the rows of the same [session] glide on.
+ * A tile let go glides into its place on the spec [settleSpec] gives then, the one the rows of the
+ * same [session] glide on.
  */
 @Composable
 internal fun FavoriteTiles(
     board: TileBoard,
     session: FavoriteDragSession,
-    settleSpec: FiniteAnimationSpec<Rect>,
+    settleSpec: () -> FiniteAnimationSpec<Rect>,
     favorites: Map<String, HistoryEntry>,
     namesOf: (HistoryEntry) -> ContentNames?,
     inputs: TileInputs,
@@ -134,7 +122,6 @@ internal fun FavoriteTiles(
                         list = list,
                         arrangement = arrangement,
                         rowsShown = rowsShown,
-                        available = inputs.available,
                         index = places[tile.record.key] ?: -1,
                         last = inputs.keys.lastIndex,
                         listed = namesOf(tile.entry),
@@ -171,11 +158,10 @@ private fun TileSlot(
     gone: Boolean,
     board: TileBoard,
     session: FavoriteDragSession,
-    settleSpec: FiniteAnimationSpec<Rect>,
+    settleSpec: () -> FiniteAnimationSpec<Rect>,
     list: MagneticList,
     arrangement: TileArrangement,
     rowsShown: Int,
-    available: Int,
     index: Int,
     last: Int,
     listed: ContentNames?,
@@ -187,12 +173,10 @@ private fun TileSlot(
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val density = LocalDensity.current
     val detachAt = with(density) { DETACH_AT.toPx() }
-    val flyMargin = with(density) { FLY_MARGIN.toPx() }
     val motion = MaterialTheme.motionScheme
     val showSpec = motion.defaultEffectsSpec<Float>()
     val growSpec = motion.defaultSpatialSpec<Float>()
     val laidOut by rememberUpdatedState(arrangement)
-    val room by rememberUpdatedState(available)
     val lift by rememberUpdatedState(onLift)
     val visible = tileVisible(tile, gone, session, arrangement, rowsShown)
     val active by rememberUpdatedState(visible)
@@ -203,28 +187,25 @@ private fun TileSlot(
         index = 0,
         list = list,
         magnet = magnet,
-        flyTo = { side -> flyDistance(laidOut.byKey[tile], side, room, rtl, flyMargin) },
         onDelete = actions.onDelete,
         onFavorite = actions.onFavorite,
         leavesOnFavorite = true,
         listed = !gone,
         swipe = record.swipe,
     )
-    val waiting = list.departures.isDeparted(tile)
-    LaunchedEffect(visible, gone, waiting) {
+    val presence = list.departures.presenceOf(tile)
+    val vanished = swipe.vanished
+    LaunchedEffect(visible, gone, presence, vanished) {
         when {
-            // One swiped away has already left the screen. Deleted, it waits there while undoing
-            // can bring it back; taken out of the favorites, it goes.
-            gone && swipe.acting -> {
-                // What the swipe showed behind it fades before the tile's place is let go.
-                swipe.backdrop.animateTo(0f, showSpec)
-                record.show.snap(false)
-                if (!waiting) board.forget(record)
-            }
             // Brought back by undo, it flies back into its place in its turn, in view at once rather
-            // than fading in. Its place in a folded row is hidden, so there it stays out of sight
-            // rather than flying in below the favorites, over the rows under them.
-            !gone && swipe.acting -> record.show.snap(visible)
+            // than fading in, as is one still flying off. Its place in a folded row is hidden, so
+            // there it stays out of sight rather than flying in below the favorites, over the rows
+            // under them.
+            presence == Presence.Returning || (!gone && swipe.acting) -> record.show.snap(visible)
+            // One swiped away has left the screen, and its swipe hides it once what it showed
+            // behind it has faded. Deleted, it waits there while undoing can bring it back; taken
+            // out of the favorites, it goes.
+            swipe.acting -> if (vanished && presence == Presence.Normal) board.forget(record)
             else -> {
                 record.show.show(visible, showSpec, growSpec)
                 if (gone) board.forget(record)
@@ -276,8 +257,8 @@ private fun TileSlot(
                             if (!wasMoved && session.moved) menu.expanded = false
                         }
                     },
-                    onDragEnd = { if (longPressed[0]) session.drop(tile, settleSpec) },
-                    onDragCancel = { if (longPressed[0]) session.drop(tile, settleSpec) },
+                    onDragEnd = { if (longPressed[0]) session.drop(tile, settleSpec()) },
+                    onDragCancel = { if (longPressed[0]) session.drop(tile, settleSpec()) },
                 )
             },
         menuShown = !gone,
@@ -287,7 +268,7 @@ private fun TileSlot(
             names = rememberNames(entry, listed),
             shape = shape,
             lifted = session.hand == tile,
-            raised = swipe.pull != null || swipe.acting,
+            raised = swipe.engaged,
             onClick = {
                 // While another tile is lifted, a second finger's tap opens nothing.
                 if (!longPressed[0] && active && !list.held && session.hand == null) actions.onOpen(entry)
@@ -312,7 +293,7 @@ private val ALL_INNER = SegmentCorners(topStart = false, topEnd = false, bottomS
 /**
  * One favorite as a tile: its icon, and its name over its kind, as [names] give them, in
  * the list item's own padding, colours, press shape and dragged look, with the avatar and title a
- * history row has. While [raised], swiped, it takes the dragged elevation.
+ * history row has. While [raised], swiped, it takes the raised elevation a swiped row takes too.
  */
 @Composable
 private fun FavoriteTile(
@@ -323,10 +304,6 @@ private fun FavoriteTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    // A tile swiped across the tiles beside it is raised to the elevation a dragged list item takes,
-    // so its shadow keeps it apart from tiles of the same colour it passes over; the list item moves
-    // between its elevations on its own spatial motion.
-    val swiped = ListItemDefaults.elevation().draggedElevation
     ListItem(
         onClick = onClick,
         modifier = modifier,
@@ -336,7 +313,7 @@ private fun FavoriteTile(
         supportingContent = { Text(stringResource(names.kind.label), maxLines = 1, overflow = TextOverflow.Ellipsis) },
         shapes = ListItemDefaults.shapes(shape = shape),
         colors = segmentColors(),
-        elevation = ListItemDefaults.elevation(elevation = if (raised) swiped else 0.dp),
+        elevation = entryElevation(raised),
     ) {
         // Only a name too long for a whole row comes to a second line.
         EntryTitle(names.tileTitle)

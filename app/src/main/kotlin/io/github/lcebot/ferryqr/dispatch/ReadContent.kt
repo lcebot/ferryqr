@@ -32,6 +32,12 @@ class ReadContent private constructor(val text: String, val format: String) {
 
     val kind: Kind = kindOf(payload)
 
+    /**
+     * The form of link the content has, looked up once when first asked, so routing, the card and
+     * every name read the same answer without running the patterns again.
+     */
+    internal val knownLink: KnownLink? by lazy { KnownLink.of(payload) }
+
     /** The kind of sensitive content this is, or null for content that is not. */
     val sensitiveKind: SensitiveKind? get() = payload.sensitiveKind
 
@@ -71,11 +77,19 @@ class ReadContent private constructor(val text: String, val format: String) {
 
         /**
          * The content [text] read in [format], classified here unless it was already. Classifying
-         * is quick; naming, which runs the patterns of every known link, waits for [names].
+         * is quick; looking up its [knownLink], which runs the patterns of every known link, and
+         * naming it wait until they are asked for.
          */
         fun of(text: String, format: String): ReadContent {
             val key = text to format
             return CONTENTS.get(key) ?: ReadContent(text, format).also { CONTENTS.put(key, it) }
         }
+
+        /**
+         * The content [text] read in [format], classified without being kept, for text read once on
+         * its way past, as each pause in typing gives, so it does not push the readings of the
+         * history out of those kept.
+         */
+        fun transient(text: String, format: String): ReadContent = ReadContent(text, format)
     }
 }

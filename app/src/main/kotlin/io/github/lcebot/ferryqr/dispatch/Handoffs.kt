@@ -20,6 +20,7 @@ internal object Alipay {
     fun handoff(activity: Activity, text: String): Boolean = Launch.start(
         activity,
         Intent(Intent.ACTION_VIEW, Uri.parse("alipayqr://platformapi/startapp?saId=10000007&qrcode=" + Uri.encode(text)))
+            .setPackage(PACKAGE)
             .addFlags(NEW_TASK_CLEAR_TOP),
     )
 }
@@ -85,7 +86,8 @@ internal object Meituan {
 
 /**
  * Xiaomi apps reached through private intents that no generic link resolution can find, for the
- * links [KnownLink] lists. Each takes the link as printed, which it opens as the URL it stands for.
+ * links [KnownLink] lists. Each takes the link as printed, which it opens as the URL a browser
+ * reads it as, so the app opens the host the card shows.
  */
 internal object Xiaomi {
     const val ACCOUNT = "com.xiaomi.account"

@@ -160,20 +160,16 @@ internal object ActiveFerries {
 
     fun of(pkg: String): ActiveFerry? = all.firstOrNull { it.pkg == pkg }
 
-    /** The app whose own code [text] is, if any. */
-    fun claimant(text: String): ActiveFerry? = KnownLink.of(text)?.owner?.let(::of)
-
     /**
-     * The app whose own code [payload] is, if any. A link is judged as it opens, so one printed
-     * without its scheme still belongs to its app; a mini program code always belongs to WeChat.
+     * The app whose own code [content] is, if any: the owner of its [ReadContent.knownLink], which
+     * judges a link as it opens, so one printed without its scheme still belongs to its app. A mini
+     * program code always belongs to WeChat.
      */
-    fun claimant(payload: Payload): ActiveFerry? = when (payload) {
-        is WebPayload -> claimant(payload.url)
-        is SchemePayload -> claimant(payload.raw)
-        is MiniProgramPayload -> WECHAT
-        is FidoPayload, is BoardingPassPayload, is OtpPayload, is EsimPayload, is DppPayload, is WifiPayload,
-        is ContactPayload, is EventPayload, is TextPayload -> null
-    }
+    fun claimant(content: ReadContent): ActiveFerry? = claimant(content.payload, content.knownLink)
+
+    /** The app whose own code [payload] is, [link] being the form it has. */
+    fun claimant(payload: Payload, link: KnownLink?): ActiveFerry? =
+        if (payload is MiniProgramPayload) WECHAT else link?.owner?.let(::of)
 }
 
 internal object PassiveFerries {
@@ -207,8 +203,9 @@ internal object Ferries {
      * way opens any link. Readiness is the one [env] holds. Ranking asks the package manager, so it is
      * asked through [FerryEnv.rank], which works it out once for a card or a plan.
      */
-    fun rank(env: FerryEnv, payload: Payload): List<Ferry> {
-        val owner = ActiveFerries.claimant(payload)
+    fun rank(env: FerryEnv, content: ReadContent): List<Ferry> {
+        val payload = content.payload
+        val owner = ActiveFerries.claimant(content)
         val ownerReady = owner?.isReady(env) == true
         val passive = if (payload is WebPayload && owner?.general == true) null else PassiveFerries.of(env, payload)
         val found: Ferry? = passive?.let { p ->
@@ -233,7 +230,7 @@ internal object Ferries {
             ActiveFerries.all.filter { ferry -> ferry.general && ranked.none { it.pkg == ferry.pkg } }
         }
 
-    /** Every app offered for [payload]: the [rank]ed ones, then the [general] ones. */
-    fun offered(env: FerryEnv, payload: Payload): List<Ferry> =
-        env.rank(payload).let { it + general(payload, it) }
+    /** Every app offered for [content]: the [rank]ed ones, then the [general] ones. */
+    fun offered(env: FerryEnv, content: ReadContent): List<Ferry> =
+        env.rank(content).let { it + general(content.payload, it) }
 }

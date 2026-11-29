@@ -54,11 +54,15 @@ object FavoriteShortcuts {
      */
     const val EXTRA_ENTRY = "entry"
 
-    fun update(context: Context, favorites: List<HistoryEntry>) {
-        try {
+    /**
+     * Brings the shortcuts in line with [favorites], and tells whether the system took every change.
+     * It refuses changes from an app it rate-limits, and the launcher may refuse the set.
+     */
+    fun update(context: Context, favorites: List<HistoryEntry>): Boolean {
+        return try {
             val settings = AppSettings.of(context)
             val dynamic = favorites.filter { it.shortcut }.take(MAX).mapIndexed { rank, entry -> shortcut(context, settings, entry, rank) }
-            ShortcutManagerCompat.setDynamicShortcuts(context, dynamic)
+            var applied = ShortcutManagerCompat.setDynamicShortcuts(context, dynamic)
             val dynamicById = dynamic.associateBy { it.id }
             val byId = favorites.associateBy { idOf(it.text) }
             val onHomeScreen = ShortcutManagerCompat.getShortcuts(context, ShortcutManagerCompat.FLAG_MATCH_PINNED)
@@ -68,13 +72,16 @@ object FavoriteShortcuts {
                 // with the rank it was just given. One that is only pinned is in no list a rank orders.
                 val refreshed = kept.map { dynamicById[it.id] ?: shortcut(context, settings, byId.getValue(it.id)) }
                 ShortcutManagerCompat.enableShortcuts(context, refreshed)
-                ShortcutManagerCompat.updateShortcuts(context, refreshed)
+                applied = ShortcutManagerCompat.updateShortcuts(context, refreshed) && applied
             }
             if (stale.isNotEmpty()) ShortcutManagerCompat.disableShortcuts(context, stale.map { it.id }, null)
+            applied
         } catch (e: IllegalArgumentException) {
             // The launcher refused the set; shortcuts are a convenience, so the app goes on without them.
+            false
         } catch (e: IllegalStateException) {
             // Shortcuts cannot be changed while the user is locked.
+            false
         }
     }
 

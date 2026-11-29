@@ -98,8 +98,8 @@ private data class CardDrawing(
  * stays level when the area is wide anyway. [onChangeFormat], when given, is a long press.
  * A [picture], such as a photographed code, is scaled and smoothed like one rather than drawn from
  * content one pixel per module.
- * [format] is what [bitmap] is drawn as: a drawing in another format crossfades in while the area
- * resizes to it, and one in the same format, as when the card is built again, simply replaces it.
+ * [format] is what [bitmap] is drawn as: a drawing in another format crossfades in, and one in the
+ * same format, as when the card is built again, simply replaces it.
  */
 @Composable
 internal fun CodeImage(
@@ -167,14 +167,11 @@ internal fun CodeImage(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(CODE_HINT_GAP),
         ) {
-            val codeFade = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
-            // The area takes its size from the springs above, so the transition only crossfades
-            // inside it and both pictures share the one resize.
-            AnimatedContent(
+            // The area takes its size from the springs above and holds the transition to it, so
+            // both pictures share the one resize.
+            FormatCrossfade(
                 targetState = CardDrawing(format, bitmap, tilted, stretched, picture),
                 contentKey = { it.format },
-                transitionSpec = { fadeIn(codeFade) togetherWith fadeOut(codeFade) using null },
-                contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .layout { measurable, constraints ->
                         val shownWidth = constraints.constrainWidth(width.value.roundToPx())
@@ -225,6 +222,33 @@ internal fun CodeImage(
     if (enlarged) KeepScreenOn()
     if (brighten && enlarged) FullBrightness()
     if (overlay) CodeOverlay(bitmap, brighten, source, onDismiss = { overlay = false })
+}
+
+/**
+ * A code at [targetState] that may be drawn in another format, its [contentKey] being the format
+ * drawn. A drawing in another format crossfades in over the one shown, within the size its caller
+ * gives it, as a deliberate change of format is worth showing; one in the same format, as a
+ * keystroke or the card being built again makes, simply replaces the one shown.
+ */
+@Composable
+internal fun <S> FormatCrossfade(
+    targetState: S,
+    contentKey: (S) -> Any?,
+    label: String,
+    modifier: Modifier = Modifier,
+    content: @Composable (S) -> Unit,
+) {
+    val fade = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
+    AnimatedContent(
+        targetState = targetState,
+        contentKey = contentKey,
+        transitionSpec = { fadeIn(fade) togetherWith fadeOut(fade) using null },
+        contentAlignment = Alignment.Center,
+        modifier = modifier,
+        label = label,
+    ) { shown ->
+        content(shown)
+    }
 }
 
 /**

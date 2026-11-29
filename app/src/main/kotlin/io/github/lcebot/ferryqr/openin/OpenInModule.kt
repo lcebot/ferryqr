@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 import android.widget.Toast
 import io.github.lcebot.ferryqr.AppSettings
 import io.github.lcebot.ferryqr.R
@@ -24,12 +25,15 @@ import io.github.libxposed.service.XposedServiceHelper
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
-import kotlin.coroutines.EmptyCoroutineContext
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** A cold app registers its receiver only once its Application exists, so handoffs are retried. */
@@ -37,6 +41,8 @@ private const val HANDOFF_RETRY_MS = 250L
 private const val HANDOFF_WINDOW_MS = 6_000L
 
 private const val IMAGE_QUALITY = 92
+
+private const val TAG = "FerryQR"
 
 /** How long after FerryQR starts the framework may still be handing its service over. */
 private const val BIND_GRACE_MS = 2000L
@@ -98,18 +104,28 @@ object OpenInModule {
      * Every question to the framework runs here, one at a time and off the main thread: each is a
      * binder call, and the answers must land in the order they were asked.
      */
-    private val framework = Executors.newSingleThreadExecutor { Thread(it, "ferry-framework") }.asCoroutineDispatcher()
+    private val frameworkThread = Executors.newSingleThreadExecutor { Thread(it, "ferry-framework") }
+    private val framework = frameworkThread.asCoroutineDispatcher()
+
+    /**
+     * Where pictures for handoffs are compressed, off the main thread. A picture that cannot be
+     * compressed is logged and left unsent rather than ending the app.
+     */
+    private val compression = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default +
+            CoroutineExceptionHandler { _, e -> Log.w(TAG, "picture for a handoff cannot be compressed", e) },
+    )
 
     init {
         // The framework may hand the service over before this runs; XposedServiceHelper keeps it until then.
         XposedServiceHelper.registerListener(object : XposedServiceHelper.OnServiceListener {
             override fun onServiceBind(bound: XposedService) {
                 service.value = bound
-                framework.dispatch(EmptyCoroutineContext) { update() }
+                frameworkThread.execute { update() }
             }
 
             override fun onServiceDied(dead: XposedService) {
-                if (service.compareAndSet(dead, null)) framework.dispatch(EmptyCoroutineContext) { update() }
+                if (service.compareAndSet(dead, null)) frameworkThread.execute { update() }
             }
         })
     }
@@ -151,7 +167,7 @@ object OpenInModule {
         }
         val waiting = BIND_GRACE_MS - (SystemClock.elapsedRealtime() - listeningSince)
         // Still within the time the framework takes to hand its service over, so ask again after it.
-        if (bound == null && waiting > 0) main.postDelayed({ framework.dispatch(EmptyCoroutineContext) { update() } }, waiting)
+        if (bound == null && waiting > 0) main.postDelayed({ frameworkThread.execute { update() } }, waiting)
         val ready = HashSet<String>()
         for (app in OpenInApps.all) {
             val state = when {
@@ -213,17 +229,11 @@ object OpenInModule {
      * still starting up to answer.
      */
     private fun compressed(image: Bitmap, send: (ByteArray) -> Unit) {
-        Dispatchers.Default.dispatch(EmptyCoroutineContext) {
-            // Nothing catches what is thrown here, so an image that cannot be compressed is left
-            // unsent rather than ending the app.
-            val jpeg = try {
-                if (image.isRecycled) return@dispatch
-                ByteArrayOutputStream().use { out ->
-                    image.compress(Bitmap.CompressFormat.JPEG, IMAGE_QUALITY, out)
-                    out.toByteArray()
-                }
-            } catch (e: RuntimeException) {
-                return@dispatch
+        compression.launch {
+            if (image.isRecycled) return@launch
+            val jpeg = ByteArrayOutputStream().use { out ->
+                image.compress(Bitmap.CompressFormat.JPEG, IMAGE_QUALITY, out)
+                out.toByteArray()
             }
             main.post { send(jpeg) }
         }

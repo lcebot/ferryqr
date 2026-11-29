@@ -45,7 +45,7 @@ class ContentNames internal constructor(context: Context, val content: ReadConte
      * The name the content carries, as [Titles] gives it. Cards for app links and eSIM codes that
      * lead with that name show the content itself below it.
      */
-    internal val carried: CarriedName = Titles.carried(context, payload)
+    internal val carried: CarriedName = Titles.carried(context, content)
 
     val kind: Kind = content.kind
 

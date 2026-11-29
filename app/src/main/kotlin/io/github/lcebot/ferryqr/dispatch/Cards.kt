@@ -104,18 +104,19 @@ object Cards {
 
     private fun body(env: FerryEnv, source: CardSource.Read, names: ContentNames, routing: Routing): CardBody {
         val origin = source.origin
-        return when (val payload = source.content.payload) {
-            is WebPayload -> web(env, payload, origin)
-            is SchemePayload -> scheme(env, payload, names, origin)
+        val content = source.content
+        return when (val payload = content.payload) {
+            is WebPayload -> web(env, content, payload, origin)
+            is SchemePayload -> scheme(env, content, payload, names, origin)
             is FidoPayload -> passkey(env.context, payload, source.scannedAt, source.tried, routing)
             is BoardingPassPayload -> boardingPass(env.context, payload, source.scannedAt)
-            is OtpPayload -> otp(env, payload, origin)
+            is OtpPayload -> otp(env, content, payload, origin)
             is EsimPayload -> esim(env, payload, names, source.tried, routing)
             is DppPayload -> dpp(env.context, payload, source.tried)
             is WifiPayload -> wifi(env.context, payload)
             is ContactPayload -> contact(payload, names)
             is EventPayload -> event(env.context, payload, names)
-            is TextPayload -> text(env.context, payload, source.content.format)
+            is TextPayload -> text(env.context, payload, content.format)
             is MiniProgramPayload -> miniProgramCode(env, payload, origin)
         }
     }

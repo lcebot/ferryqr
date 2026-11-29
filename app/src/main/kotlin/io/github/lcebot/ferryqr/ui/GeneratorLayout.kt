@@ -144,13 +144,19 @@ internal fun GeneratorLayout(
             (available - chipsHeight - toolbarHeight - fieldHeight - gapPx * 3).coerceAtLeast(0)
         }
         val codeBox = subcompose(GeneratorSlot.CODE, code).map { it.measure(Constraints.fixed(codeWidth, codeHeight)) }
+        // Compose text fields keep the keyboard from taking the whole screen, so the field has to
+        // stay in sight above it. When the controls are taller than the room left, sideways or
+        // upright with no room left for the code, they rise by the difference: the chips and the
+        // toolbar go past the top edge, and the field ends where the keyboard starts.
+        val column = chipsHeight + toolbarHeight + fieldHeight + gapPx * 2 + if (sideBySide) 0 else codeHeight + gapPx
+        val chipsY = -(column - available).coerceAtLeast(0)
         val controlsX = if (sideBySide) codeWidth + gapPx else 0
-        val codeY = if (sideBySide) 0 else chipsHeight + gapPx
-        val toolbarY = if (sideBySide) chipsHeight + gapPx else codeY + codeHeight + gapPx
+        val codeY = if (sideBySide) 0 else chipsY + chipsHeight + gapPx
+        val toolbarY = if (sideBySide) chipsY + chipsHeight + gapPx else codeY + codeHeight + gapPx
         val fieldY = toolbarY + toolbarHeight + gapPx
         onSnackbarLift(if (sideBySide) (available - fieldY - fieldHeight).coerceAtLeast(0) else available - toolbarY)
         layout(width, height) {
-            chipsRow.forEach { it.placeRelative(controlsX, 0) }
+            chipsRow.forEach { it.placeRelative(controlsX, chipsY) }
             codeBox.forEach { it.placeRelative(0, codeY) }
             toolbarRow.forEach { it.placeRelative(controlsX, toolbarY) }
             fieldRow.forEach { it.placeRelative(controlsX, fieldY) }

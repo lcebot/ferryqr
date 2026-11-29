@@ -5,7 +5,46 @@ sealed interface Payload {
     val raw: String
 }
 
-data class WebPayload(override val raw: String, val url: String, val host: String) : Payload
+/** An http or https link, read once into [link] as a browser reads it. */
+data class WebPayload(override val raw: String, val link: WebUrl) : Payload {
+    /** The link as a browser opens it, which the card shows and every app is handed. */
+    val url: String get() = link.url
+
+    val host: String get() = link.host
+}
+
+/**
+ * A web link's parts as a browser reads them. [scheme] and [host] are in lower case; the host has its
+ * percent escapes decoded, and an IPv4 address in any form a browser accepts is written in dotted
+ * decimal, which [ip] marks, as it does an IPv6 address in brackets. [port] is null for the scheme's
+ * default. [path] starts with a slash; [query] and [fragment] are null when the link has none.
+ *
+ * [userInfo] says whether a user name came before the host, which [url] leaves out, and [exact]
+ * whether the link was written with its scheme and host just as [url] begins, which an app that
+ * recognises its links by their exact beginning looks for.
+ */
+data class WebUrl(
+    val scheme: String,
+    val host: String,
+    val port: Int?,
+    val path: String,
+    val query: String?,
+    val fragment: String?,
+    val ip: Boolean,
+    val userInfo: Boolean,
+    val exact: Boolean,
+) {
+    /** What follows the host and port: the path, then any query and fragment. */
+    val tail: String = path + query?.let { "?$it" }.orEmpty() + fragment?.let { "#$it" }.orEmpty()
+
+    /**
+     * The link serialized from its parts. User info is left out on purpose: in a scanned link it
+     * mostly serves to pass another site's name off as the host, as https://bank.example@evil.example
+     * does, so the card shows only the host that actually opens, and what it shows is exactly what
+     * opens.
+     */
+    val url: String = "$scheme://$host" + port?.let { ":$it" }.orEmpty() + tail
+}
 
 /** Any other URI scheme, opened through whatever app registers it as browsable. */
 data class SchemePayload(override val raw: String, val uri: String, val scheme: String) : Payload

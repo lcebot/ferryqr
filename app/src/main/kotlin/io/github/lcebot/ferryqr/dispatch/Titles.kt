@@ -13,7 +13,6 @@ import io.github.lcebot.ferryqr.content.MiniProgramPayload
 import io.github.lcebot.ferryqr.content.OtpPayload
 import io.github.lcebot.ferryqr.content.PasskeyOperation
 import io.github.lcebot.ferryqr.content.PasskeyQr
-import io.github.lcebot.ferryqr.content.Payload
 import io.github.lcebot.ferryqr.content.SchemePayload
 import io.github.lcebot.ferryqr.content.TextPayload
 import io.github.lcebot.ferryqr.content.WebPayload
@@ -40,14 +39,14 @@ internal object Titles {
     private val NONE = CarriedName(null, distinct = false)
 
     /**
-     * The name [payload] carries. It carries none and is best shown as it is when it is a link
+     * The name [content] carries. It carries none and is best shown as it is when it is a link
      * FerryQR does not know, plain text or a Wi-Fi Easy Connect code. A passkey request is named for
      * what it asks, since its content is only digits.
      */
-    fun carried(context: Context, payload: Payload): CarriedName = when (payload) {
-        is WebPayload -> link(context, payload.url)
+    fun carried(context: Context, content: ReadContent): CarriedName = when (val payload = content.payload) {
+        is WebPayload -> link(context, content)
         is SchemePayload -> {
-            val known = link(context, payload.raw)
+            val known = link(context, content)
             val target = schemeTarget(payload)
             CarriedName(known.name ?: target, known.distinct || target != null)
         }
@@ -89,13 +88,13 @@ internal object Titles {
     private fun named(name: String?): CarriedName = CarriedName(name, distinct = name != null)
 
     /**
-     * The name of the link or app URI [uri], with no name for one FerryQR does not know. Only a link
-     * that carries a vehicle's number is told from others of its kind, by that number.
+     * The name of the link or app URI [content] holds, with no name for one FerryQR does not know.
+     * Only a link that carries a vehicle's number is told from others of its kind, by that number.
      */
-    private fun link(context: Context, uri: String): CarriedName {
-        val link = KnownLink.of(uri) ?: return NONE
+    private fun link(context: Context, content: ReadContent): CarriedName {
+        val link = content.knownLink ?: return NONE
         if (link.numbering == Numbering.NONE) return CarriedName(context.getString(link.title), distinct = false)
-        val number = link.number(uri) ?: return NONE
+        val number = link.number(content.payload) ?: return NONE
         return CarriedName(context.getString(link.title, number), distinct = true)
     }
 

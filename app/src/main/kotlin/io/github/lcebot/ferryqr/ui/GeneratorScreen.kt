@@ -2,7 +2,6 @@
 
 package io.github.lcebot.ferryqr.ui
 
-import android.graphics.Bitmap
 import androidx.activity.compose.LocalActivity
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
@@ -476,9 +475,9 @@ private fun GeneratorCodeArea(state: GeneratorState, settings: AppSettings, onCh
                             TiltedCode(code.base, DpSize(maxWidth, maxHeight), codeShape, Modifier.fillMaxSize(), taps)
                         }
                         shown.look == CodeLook.STRETCHED && code != null ->
-                            CodePreview(code.base, placeholder, codeShape, taps, Modifier.fillMaxSize(), card = bounds, stretched = true)
+                            CodePreview(code, placeholder, codeShape, taps, Modifier.fillMaxSize(), card = bounds, stretched = true)
                         else -> CodePreview(
-                            code?.base,
+                            code,
                             placeholder,
                             codeShape,
                             taps,
@@ -611,11 +610,13 @@ private data class ShownCode(val look: CodeLook, val drawing: CodeDrawing?)
  * The code always sits on white, whatever the theme, because readers expect dark modules on light,
  * on a card of [shape] with a white [CODE_BORDER] around the code, where [taps] land, and which takes
  * the modifier [card]. The card takes the code's own shape, or, when [stretched], fills the preview
- * with the code stretched inside it. Without a code, [placeholder] says why there is none.
+ * with the code stretched inside it. Without a code, [placeholder] says why there is none. The card
+ * sits 12dp inside its frame, the frame's extra large corners less the large ones of [shape], so
+ * the two outlines run parallel.
  */
 @Composable
 private fun CodePreview(
-    code: Bitmap?,
+    code: CodeDrawing?,
     @StringRes placeholder: Int,
     shape: Shape,
     taps: Modifier,
@@ -628,17 +629,15 @@ private fun CodePreview(
         shape = MaterialTheme.shapes.extraLarge,
         color = MaterialTheme.colorScheme.surfaceContainer,
     ) {
-        val fade = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
-        // A new code takes the place of the one shown at once; a code coming or going, or the
-        // placeholder changing its words, crossfades.
-        AnimatedContent(
+        // A new code in the format shown takes its place at once, as each keystroke makes one; a code
+        // in another format, a code coming or going, or the placeholder changing its words, crossfades.
+        FormatCrossfade(
             targetState = code to placeholder,
-            contentKey = { (shown, words) -> if (shown != null) null else words },
-            transitionSpec = { fadeIn(fade) togetherWith fadeOut(fade) },
-            contentAlignment = Alignment.Center,
-            modifier = Modifier.fillMaxSize().padding(20.dp),
+            contentKey = { (shown, words) -> shown?.type ?: words },
+            modifier = Modifier.fillMaxSize().padding(12.dp),
             label = "code-preview",
-        ) { (code, words) ->
+        ) { (shown, words) ->
+            val code = shown?.base
             if (code != null && stretched) {
                 PlainCode(code, card.fillMaxSize().then(taps), shape = shape, tall = true)
             } else if (code != null) {

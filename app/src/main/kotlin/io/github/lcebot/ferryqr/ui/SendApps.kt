@@ -59,7 +59,6 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.PopupProperties
 import io.github.lcebot.ferryqr.R
-import io.github.lcebot.ferryqr.content.Classifier
 import io.github.lcebot.ferryqr.dispatch.ActiveFerries
 import io.github.lcebot.ferryqr.dispatch.ActiveFerry
 import io.github.lcebot.ferryqr.dispatch.CardAction
@@ -69,6 +68,7 @@ import io.github.lcebot.ferryqr.dispatch.Ferry
 import io.github.lcebot.ferryqr.dispatch.FerryEnv
 import io.github.lcebot.ferryqr.dispatch.Origin
 import io.github.lcebot.ferryqr.dispatch.PassiveFerry
+import io.github.lcebot.ferryqr.dispatch.ReadContent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -162,7 +162,7 @@ internal fun rememberToolbarApps(field: TextFieldState, room: Dp): List<ToolbarS
             delay(OFFER_DELAY_MS)
             value = withContext(Dispatchers.IO) {
                 val env = FerryEnv(context, facts.ready)
-                Ferries.offered(env, Classifier.classify(text)).mapNotNull { named(env, it) }
+                Ferries.offered(env, ReadContent.transient(text, "")).mapNotNull { named(env, it) }
             }
         }
     }

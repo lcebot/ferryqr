@@ -70,6 +70,14 @@ internal object Intents {
         return intent.takeUnless { it.data?.scheme?.lowercase() in Classifier.BLOCKED_SCHEMES }
     }
 
+    /**
+     * The web page an `intent:` URI's [intent], as [scheme] makes it, names for when no app takes
+     * it, opened as a link; null when it names none, or names a page that is not http or https.
+     */
+    fun fallback(intent: Intent): Intent? = intent.getStringExtra("browser_fallback_url")?.let(Uri::parse)
+        ?.takeIf { it.scheme.equals("https", true) || it.scheme.equals("http", true) }
+        ?.let { browsable(it) }
+
     /** The ways the passkey request [raw] reaches a passkey manager, best first, in both [spellings]. */
     fun fido(raw: String): List<Intent> {
         val candidates = spellings(raw)

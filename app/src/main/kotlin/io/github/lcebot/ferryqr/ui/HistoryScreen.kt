@@ -58,6 +58,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -87,13 +88,8 @@ import java.time.LocalDate
 /** What the history page shows below its top bar. */
 private enum class HistoryContent { LOADING, EMPTY, LIST }
 
-/**
- * [openSaved] is an entry to show at once, kept as its
- * [savedForm][io.github.lcebot.ferryqr.history.savedForm] in a favorite's app shortcut; [onOpened]
- * is called once it has been shown or found missing.
- */
 @Composable
-fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit, openSaved: String? = null, onOpened: () -> Unit = {}) {
+fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
     val haptics = rememberHaptics()
     val lists by vm.lists.collectAsStateWithLifecycle()
     val dialog by vm.dialog.collectAsStateWithLifecycle()
@@ -118,10 +114,15 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit, openSaved: String? =
     val favoriteDrag = remember(scope, haptics, vm) { FavoriteDragSession(scope, haptics) { vm.setOrder(it) } }
     val listState = rememberLazyListState()
     val historyItems = remember(listState) { HistoryItems(listState) }
+    // A favorite let go settles on the spring its neighbours make way on and the drop zone moves on,
+    // a list item's, so all three arrive together. Rows, tiles, Back and Done all read it as they
+    // let go, so what is remembered once still settles on the theme's latest spring.
+    val settle by rememberUpdatedState(MaterialTheme.motionScheme.defaultSpatialSpec<Rect>())
     val listDrag = remember(listState, favoriteDrag, haptics, historyItems) {
-        ListDragLayout(listState, favoriteDrag, haptics, historyItems)
+        ListDragLayout(listState, favoriteDrag, haptics, historyItems) { settle }
     }
-    val settleSpec = MaterialTheme.motionScheme.fastSpatialSpec<Rect>()
+    // An entry that stops being a favorite has no row to reorder, so what its row did goes with it.
+    LaunchedEffect(listDrag, favoritesByKey) { listDrag.keepDrags(favoritesByKey.keys) }
     // The count and the clear button are small parts of the bar, while what shows below it is the
     // whole page.
     val barFade = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
@@ -136,13 +137,7 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit, openSaved: String? =
     LaunchedEffect(magnetic, vm) { magnetic.departures.follow(vm.undo) }
 
     // Back leaves reordering before it leaves the page, as Done does; each move was kept as it was made.
-    BackHandler(enabled = favoriteDrag.active) { favoriteDrag.finish(settleSpec) }
-
-    LaunchedEffect(openSaved) {
-        if (openSaved == null) return@LaunchedEffect
-        vm.openSaved(openSaved)
-        onOpened()
-    }
+    BackHandler(enabled = favoriteDrag.active) { favoriteDrag.finish(settle) }
 
     // Gives the undo session that holds the entry deleted, which a swipe that took the entry away
     // waits on to fly it back.
@@ -292,7 +287,7 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit, openSaved: String? =
                                     onReorder = {
                                         if (!magnetic.held) {
                                             haptics.tap()
-                                            if (favoriteDrag.active) favoriteDrag.finish(settleSpec) else favoriteDrag.start()
+                                            if (favoriteDrag.active) favoriteDrag.finish(settle) else favoriteDrag.start()
                                         }
                                     },
                                     modifier = animateRow(itemsMove),
@@ -300,7 +295,7 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit, openSaved: String? =
                                 HistoryItem.Tiles -> FavoriteTiles(
                                     board = board,
                                     session = favoriteDrag,
-                                    settleSpec = settleSpec,
+                                    settleSpec = { settle },
                                     favorites = favoritesByKey,
                                     namesOf = { lists?.namesOf(it) },
                                     inputs = section.tiles,
@@ -321,7 +316,9 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit, openSaved: String? =
                                 // composition as it moves and changes its look on its own motion.
                                 is HistoryItem.Row -> {
                                     val entry = item.entry
-                                    val moving = animateRow(itemsMove, flyingBack = magnetic.departures.returning(entry.text) != null)
+                                    val flyingBack = magnetic.departures.presenceOf(entry.text) == Presence.Returning
+                                    val moving = animateRow(itemsMove, flyingBack)
+                                    val favorite = item.favorite
                                     EntryRow(
                                         entry = entry,
                                         listed = lists?.namesOf(entry),
@@ -330,8 +327,10 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit, openSaved: String? =
                                         count = item.count,
                                         list = magnetic,
                                         actions = actions,
-                                        modifier = if (item.favorite) listDrag.rowModifier(entry.text, item.index, item.count, moving) else moving,
-                                        reorder = if (item.favorite) listDrag.reorderOf(entry.text, settleSpec) else null,
+                                        modifier = if (favorite) listDrag.rowModifier(entry.text, item.index, item.count, moving) else moving,
+                                        reordering = favorite && favoriteDrag.active,
+                                        lifted = favorite && listDrag.isLifted(entry.text),
+                                        drag = if (favorite) listDrag.dragOf(entry.text) else null,
                                     )
                                 }
                             }

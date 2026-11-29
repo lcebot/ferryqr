@@ -58,6 +58,7 @@
     <string name="wifi_password_invalid">Invalid password, cannot connect automatically</string>
 
     <string name="open">Open in browser</string>
+    <string name="open_link">Open</string>
     <string name="app_alipay">Alipay</string>
     <string name="open_in_app">Open in %1$s</string>
     <string name="scan_again_in_app">Scan again in %1$s</string>
@@ -224,7 +225,7 @@
     <string name="enlarge_stretch">Stretch</string>
     <string name="enlarge_stretch_desc">Keeps the code level and stretches it taller.</string>
     <string name="enlarge_full_screen">Full screen</string>
-    <string name="enlarge_full_screen_desc">Turns the screen sideways and covers it, keeping the code level and stretching it taller.</string>
+    <string name="enlarge_full_screen_desc">Covers the screen, keeping the code level and stretching it taller, and turns the screen sideways where it can turn.</string>
     <string name="settings_full_brightness">Full brightness when enlarged</string>
     <string name="settings_full_brightness_desc">Turns the screen to full brightness while a code is enlarged, and restores it after.</string>
     <string name="settings_remember_format">Remember the last format</string>

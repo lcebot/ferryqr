@@ -94,6 +94,40 @@ internal class TileRecord(var entry: HistoryEntry, visible: Boolean, val swipe: 
 
     /** Where the tile is drawn while it follows its place, or null while it has none to follow. */
     val drawnAt: Rect? get() = motion.takeIf { it.placed }?.value?.value
+
+    /**
+     * How the tile is drawn among the others, from how far it has come into view and what its swipe
+     * holds, while it is [visible] in its place or in hand and while it is [moving], in hand or
+     * gliding into its place.
+     */
+    fun drawing(visible: Boolean, moving: Boolean): TileDrawing = when {
+        swipe.vanished || (!visible && show.alpha.value == 0f) -> TileDrawing.Hidden
+        moving || swipe.engaged -> TileDrawing.Lifted
+        visible -> TileDrawing.Resting
+        else -> TileDrawing.Leaving
+    }
+}
+
+/** How a tile is drawn among the others, wherever it is drawn. */
+internal enum class TileDrawing {
+    /** Faded out, or hidden by its swipe once flown off: not placed at all, so it takes no touches. */
+    Hidden,
+
+    /**
+     * In hand or gliding into its place, or being swiped, flying off or flying back: what the user is
+     * doing, so drawn whole over every other tile.
+     */
+    Lifted,
+
+    /**
+     * At rest in view: cut off where the list shows the tiles up to, so one in a row that comes into
+     * view, as they unfold or gain a row, is uncovered as they grow rather than drawn over the rows
+     * below before those have moved.
+     */
+    Resting,
+
+    /** Fading out of view: drawn whole where it was. */
+    Leaving,
 }
 
 /** A tile as it is composed: its [record], and its [entry] as listed, or as last listed while it is [gone]. */
@@ -176,7 +210,7 @@ internal class TileBoard(private val list: MagneticList, private val session: Fa
         val listed = present.mapTo(HashSet()) { it.text }
         val shown = present.map { entry ->
             val record = records[entry.text] ?: made.getOrPut(entry.text) {
-                TileRecord(entry, !started && visible(entry.text), list.departures.returning(entry.text) ?: EntrySwipe())
+                TileRecord(entry, !started && visible(entry.text), list.departures.swipeFor(entry.text))
             }
             ShownTile(entry, record, gone = false)
         }
@@ -312,20 +346,12 @@ internal class TileBoard(private val list: MagneticList, private val session: Fa
                 val tile = tiles[i]
                 val record = tile.record
                 val visible = tileVisible(record.key, tile.gone, session, arrangement, rowsShown)
-                // Once faded out, a hidden tile is not placed, so it takes no touches.
-                if (!visible && record.show.alpha.value == 0f) return@forEachIndexed
+                val drawing = record.drawing(visible, session.isMoving(record.key))
+                if (drawing == TileDrawing.Hidden) return@forEachIndexed
                 if (!tile.gone) record.lastRect = Rect(at, Size(placeable.width.toFloat(), placeable.height.toFloat()))
-                // A tile in hand or gliding into its place and one being swiped, flying off or flying
-                // back are what the user is doing, so they are drawn over every other tile.
-                val lifted = session.isMoving(record.key) || record.swipe.pull != null || record.swipe.acting
-                // A tile at rest in view is cut off where the list shows the tiles up to, so one in a
-                // row that comes into view, as they unfold or gain a row, is uncovered as they grow
-                // rather than drawn over the rows below before those have moved. Lifted tiles are
-                // drawn whole over the rest, and tiles leaving fade out whole where they were.
-                val cut = visible && !lifted
                 val y = at.y.roundToInt()
-                placeable.placeRelativeWithLayer(at.x.roundToInt(), y, zIndex = if (lifted) 1f else 0f) {
-                    if (cut) {
+                placeable.placeRelativeWithLayer(at.x.roundToInt(), y, zIndex = if (drawing == TileDrawing.Lifted) 1f else 0f) {
+                    if (drawing == TileDrawing.Resting) {
                         val below = shownHeight.toFloat() - y
                         if (below < size.height) {
                             clip = true

@@ -4,6 +4,8 @@ import android.app.Application
 import android.content.Context
 import android.os.LocaleList
 import android.util.AtomicFile
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ProcessLifecycleOwner
 import io.github.lcebot.ferryqr.AppSettings
 import io.github.lcebot.ferryqr.content.Kind
 import io.github.lcebot.ferryqr.dispatch.ContentNames
@@ -23,10 +25,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -60,25 +64,42 @@ data class HistoryEntry(
 private const val SAVED_TEXT = "text:"
 private const val SAVED_DIGEST = "sha256:"
 
-/** The SHA-256 digest of [text], in hexadecimal. */
-internal fun digestOf(text: String): String =
-    MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
+private val HEX_DIGITS = "0123456789abcdef".toCharArray()
+
+/**
+ * The SHA-256 digest of [text], in hexadecimal. Looking up each half byte keeps it cheap, since
+ * finding a saved entry may hash much of the history.
+ */
+internal fun digestOf(text: String): String {
+    val bytes = MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
+    val hex = CharArray(bytes.size * 2)
+    bytes.forEachIndexed { index, byte ->
+        val value = byte.toInt() and 0xff
+        hex[index * 2] = HEX_DIGITS[value ushr 4]
+        hex[index * 2 + 1] = HEX_DIGITS[value and 0x0f]
+    }
+    return String(hex)
+}
 
 /**
  * What is kept of [entry] where the system holds it outside the app, as saved state while the
  * process is gone and app shortcuts are: its content itself, unless it is of a sensitive kind, such
  * as a two-factor key, that [settings] do not keep in history, when only a digest goes there. Either
- * finds the entry again through [isSaved] once the history is read.
+ * finds the entry again through [HistoryStore.findSaved] once the history is read.
  */
 fun savedForm(entry: HistoryEntry, settings: AppSettings): String {
     val kind = entry.content.sensitiveKind
     return if (kind == null || settings.keeps(kind).value) SAVED_TEXT + entry.text else SAVED_DIGEST + digestOf(entry.text)
 }
 
-/** Whether [entry] is the one kept as [saved], a [savedForm]. */
-fun isSaved(entry: HistoryEntry, saved: String): Boolean = when {
+/**
+ * Whether [entry] is the one kept as [saved], a [savedForm]. Only sensitive kinds are kept as a
+ * digest, so an entry of any other kind is passed over without hashing it.
+ */
+private fun isSaved(entry: HistoryEntry, saved: String): Boolean = when {
     saved.startsWith(SAVED_TEXT) -> entry.text == saved.removePrefix(SAVED_TEXT)
-    saved.startsWith(SAVED_DIGEST) -> digestOf(entry.text) == saved.removePrefix(SAVED_DIGEST)
+    saved.startsWith(SAVED_DIGEST) ->
+        entry.content.sensitiveKind != null && digestOf(entry.text) == saved.removePrefix(SAVED_DIGEST)
     else -> false
 }
 
@@ -119,11 +140,17 @@ class HistoryStore private constructor(private val context: Context) {
      */
     private var shortcutsStale = false
 
-    /** The languages the shortcuts were last labelled in, null until they first are. */
+    /**
+     * Whether the system refused the shortcuts when they were last brought in line, so the app's
+     * next coming to the foreground tries once more. Guarded by [lock].
+     */
+    private var shortcutsRefused = false
+
+    /** The languages the shortcuts were last labelled in, null until the system first takes them. */
     @Volatile
     private var shortcutLanguages: LocaleList? = null
 
-    /** The colours the shortcuts' icons were last drawn in, null until they first are. */
+    /** The colours the shortcuts' icons were last drawn in, null until the system first takes them. */
     @Volatile
     private var shortcutColors: Pair<Int, Int>? = null
 
@@ -203,6 +230,20 @@ class HistoryStore private constructor(private val context: Context) {
         scope.launch {
             AppSettings.of(context).kept.drop(1).collect { markShortcutsStale() }
         }
+        // A launcher that refuses the shortcuts may well refuse them again, and each try costs binder
+        // calls and drawing icons on the writer, so a refusal waits for the app's next coming to the
+        // foreground, when the system also lifts its rate limit, rather than for the next save. A
+        // change to what the shortcuts show still brings them in line at once.
+        scope.launch {
+            ProcessLifecycleOwner.get().lifecycle.currentStateFlow
+                .map { it.isAtLeast(Lifecycle.State.STARTED) }
+                .distinctUntilChanged()
+                .filter { it }
+                .collect {
+                    val refused = synchronized(lock) { shortcutsRefused.also { shortcutsRefused = false } }
+                    if (refused) markShortcutsStale()
+                }
+        }
     }
 
     /** Asks the writer to bring the shortcuts in line, though the entries may be unchanged. */
@@ -211,15 +252,26 @@ class HistoryStore private constructor(private val context: Context) {
         saves.trySend(Unit)
     }
 
-    /** Shortcuts the launcher refuses leave the history and its saving untouched. */
+    /**
+     * Brings the shortcuts in line with [entries]. Shortcuts the launcher refuses leave the history
+     * and its saving untouched. The languages and colours they were made in count as applied only
+     * once the system takes every change: it refuses changes from an app it rate-limits, as it may
+     * one in the background, where a new language or wallpaper usually finds it. Refused, they are
+     * tried again when the app next comes to the foreground.
+     */
     private fun syncShortcuts(entries: List<HistoryEntry>) {
-        shortcutLanguages = context.resources.configuration.locales
-        shortcutColors = FavoriteShortcuts.iconColors(context)
-        try {
+        val languages = context.resources.configuration.locales
+        val colors = FavoriteShortcuts.iconColors(context)
+        val applied = try {
             FavoriteShortcuts.update(context, favoritesOf(entries))
         } catch (e: Exception) {
-            // The shortcuts are brought in line again with the next change to what they show.
+            false
         }
+        if (applied) {
+            shortcutLanguages = languages
+            shortcutColors = colors
+        }
+        synchronized(lock) { shortcutsRefused = !applied }
     }
 
     /**
@@ -261,10 +313,14 @@ class HistoryStore private constructor(private val context: Context) {
     }
 
     /**
-     * The first entry [matching] takes, once the file is read, so a shortcut opened at launch, or
-     * saved state brought back, still finds its entry.
+     * The entry kept as [saved], a [savedForm], once the file is read, so a shortcut opened at
+     * launch, or saved state brought back, still finds its entry. The search runs off the main
+     * thread, since it classifies every entry and may hash the sensitive ones.
      */
-    suspend fun find(matching: (HistoryEntry) -> Boolean): HistoryEntry? = entries.filterNotNull().first().find(matching)
+    suspend fun findSaved(saved: String): HistoryEntry? {
+        val all = entries.filterNotNull().first()
+        return withContext(Dispatchers.Default) { all.find { isSaved(it, saved) } }
+    }
 
     /**
      * The entry with [text], or null while the history has none, from once the file is read. Only

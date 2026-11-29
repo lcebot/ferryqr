@@ -1,5 +1,6 @@
 package io.github.lcebot.ferryqr.dispatch
 
+import io.github.lcebot.ferryqr.content.Classifier
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
@@ -10,6 +11,14 @@ import kotlin.test.assertNull
  * that app, and a vehicle's number reads as printed on it.
  */
 class KnownLinksTest {
+
+    private fun known(text: String) = KnownLink.of(Classifier.classify(text))
+
+    /**
+     * The app [text] belongs to, found by the same [ActiveFerries.claimant] read content goes
+     * through, from the payload and link read here rather than through the content cache.
+     */
+    private fun claimant(text: String) = Classifier.classify(text).let { ActiveFerries.claimant(it, KnownLink.of(it)) }
 
     @Test
     fun weChatClaimsWhatItsScannerDispatches() {
@@ -26,60 +35,80 @@ class KnownLinksTest {
             "https://weixin.qq.com/g/abc",
             "https://u.wechat.com/abc",
             "https://example.com/wechat/oauth2/authorize",
-        ).forEach { assertEquals(ActiveFerries.WECHAT, ActiveFerries.claimant(it), it) }
+        ).forEach { assertEquals(ActiveFerries.WECHAT, claimant(it), it) }
         listOf("https://payapp.wechatpay.cn/other", "https://qr.alipay.com/abc").forEach {
-            assertNotEquals(ActiveFerries.WECHAT, ActiveFerries.claimant(it), it)
+            assertNotEquals(ActiveFerries.WECHAT, claimant(it), it)
         }
     }
 
     @Test
     fun eachAppClaimsItsOwnLinks() {
-        assertEquals(ActiveFerries.ALIPAY, ActiveFerries.claimant("https://qr.alipay.com/fkx123"))
-        assertEquals(ActiveFerries.ALIPAY, ActiveFerries.claimant("https://render.alipay.com/p/s/abc"))
-        assertEquals(ActiveFerries.DIDI, ActiveFerries.claimant("https://z.didi.cn/htw?id=4E3D1B2A&p=2"))
-        assertEquals(ActiveFerries.DIDI, ActiveFerries.claimant("https://dc.tt/anything"))
-        assertEquals(ActiveFerries.MEITUAN, ActiveFerries.claimant("https://rms.meituan.com/dc/o/459136/2KKIfCBn7b9"))
-        assertEquals(ActiveFerries.MEITUAN, ActiveFerries.claimant("https://m.dianping.com/shop/1"))
-        assertEquals(ActiveFerries.MEITUAN, ActiveFerries.claimant("http://t8.pub/1145141919"))
-        assertNull(ActiveFerries.claimant("https://example.com/"))
+        assertEquals(ActiveFerries.ALIPAY, claimant("https://qr.alipay.com/fkx123"))
+        assertEquals(ActiveFerries.ALIPAY, claimant("https://render.alipay.com/p/s/abc"))
+        assertEquals(ActiveFerries.DIDI, claimant("https://z.didi.cn/htw?id=4E3D1B2A&p=2"))
+        assertEquals(ActiveFerries.DIDI, claimant("https://dc.tt/anything"))
+        assertEquals(ActiveFerries.MEITUAN, claimant("https://rms.meituan.com/dc/o/459136/2KKIfCBn7b9"))
+        assertEquals(ActiveFerries.MEITUAN, claimant("https://m.dianping.com/shop/1"))
+        assertEquals(ActiveFerries.MEITUAN, claimant("http://t8.pub/1145141919"))
+        assertNull(claimant("https://example.com/"))
     }
 
     @Test
     fun meituanKeepsItsBikePrefixesExact() {
-        assertNull(ActiveFerries.claimant("HTTP://T8.PUB/1145141919"))
-        assertNull(ActiveFerries.claimant("https://meituan.com.example.com/"))
-        assertNull(ActiveFerries.claimant("https://user@meituan.com/"))
+        assertNull(claimant("HTTP://T8.PUB/1145141919"))
+        assertNull(claimant("https://meituan.com.example.com/"))
+        assertNull(claimant("https://user@meituan.com/"))
     }
 
     @Test
     fun aWeChatSignInPathWinsOverTheHostItSitsOn() {
-        assertEquals(ActiveFerries.WECHAT, ActiveFerries.claimant("https://i.meituan.com/wechat/oauth2/callback"))
+        assertEquals(ActiveFerries.WECHAT, claimant("https://i.meituan.com/wechat/oauth2/callback"))
     }
 
     @Test
     fun readsVehicleNumbers() {
-        assertEquals(KnownLink.DIDI_BIKE, KnownLink.of("https://z.didi.cn/htw?id=4E3D1B2A&p=2"))
-        assertEquals("1312627498", KnownLink.DIDI_BIKE.number("https://z.didi.cn/htw?id=4E3D1B2A&p=2"))
-        assertEquals("12345678", KnownLink.DIDI_EBIKE.number("https://dc.tt/hm?vehicleId=12345678&type=code"))
-        assertEquals("1145141919", KnownLink.MEITUAN_BIKE_DOWNLOAD.number("http://www.mobike.com/download/app.html?b=1145141919_1"))
-        assertEquals(KnownLink.MEITUAN_EBIKE_D, KnownLink.of("http://t8.pub/D1234567"))
-        assertEquals("D1234567", KnownLink.MEITUAN_EBIKE_D.number("http://t8.pub/D1234567"))
-        assertEquals(KnownLink.MEITUAN_EBIKE, KnownLink.of("http://t9.pub/8661234"))
-        assertEquals(KnownLink.MEITUAN_BIKE, KnownLink.of("http://t8.pub/1145141919"))
+        assertEquals(KnownLink.DIDI_BIKE, known("https://z.didi.cn/htw?id=4E3D1B2A&p=2"))
+        assertEquals("1312627498", KnownLink.DIDI_BIKE.number(Classifier.classify("https://z.didi.cn/htw?id=4E3D1B2A&p=2")))
+        assertEquals("12345678", KnownLink.DIDI_EBIKE.number(Classifier.classify("https://dc.tt/hm?vehicleId=12345678&type=code")))
+        assertEquals("1145141919", KnownLink.MEITUAN_BIKE_DOWNLOAD.number(Classifier.classify("http://www.mobike.com/download/app.html?b=1145141919_1")))
+        assertEquals(KnownLink.MEITUAN_EBIKE_D, known("http://t8.pub/D1234567"))
+        assertEquals("D1234567", KnownLink.MEITUAN_EBIKE_D.number(Classifier.classify("http://t8.pub/D1234567")))
+        assertEquals(KnownLink.MEITUAN_EBIKE, known("http://t9.pub/8661234"))
+        assertEquals(KnownLink.MEITUAN_BIKE, known("http://t8.pub/1145141919"))
     }
 
     @Test
     fun namesWithoutAnOwnerStayUnclaimed() {
-        assertEquals(KnownLink.BLUEGOGO_BIKE, KnownLink.of("https://www.bluegogo.com/qrcode.html?no=123456"))
-        assertNull(ActiveFerries.claimant("https://www.bluegogo.com/qrcode.html?no=123456"))
+        assertEquals(KnownLink.BLUEGOGO_BIKE, known("https://www.bluegogo.com/qrcode.html?no=123456"))
+        assertNull(claimant("https://www.bluegogo.com/qrcode.html?no=123456"))
     }
 
     @Test
     fun xiaomiLinksBelongToTheirApps() {
-        assertEquals(KnownLink.MI_HOME_DEVICE, KnownLink.of("https://home.mi.com/do/home.html?f=xz&model=a"))
-        assertEquals(ActiveFerries.MI_HOME, ActiveFerries.claimant("https://home.mi.com/do/home.html?f=xz&model=a"))
-        assertEquals(KnownLink.XIAOMI_LOGIN, KnownLink.of("https://c3.account.xiaomi.com/longPolling/login?ticket=1"))
-        assertEquals(ActiveFerries.XIAOMI_ACCOUNT, ActiveFerries.claimant("https://c3.account.xiaomi.com/longPolling/login?ticket=1"))
-        assertNull(KnownLink.of("https://home.mi.com/do/home.html?f=other"))
+        assertEquals(KnownLink.MI_HOME_DEVICE, known("https://home.mi.com/do/home.html?f=xz&model=a"))
+        assertEquals(ActiveFerries.MI_HOME, claimant("https://home.mi.com/do/home.html?f=xz&model=a"))
+        assertEquals(KnownLink.XIAOMI_LOGIN, known("https://c3.account.xiaomi.com/longPolling/login?ticket=1"))
+        assertEquals(ActiveFerries.XIAOMI_ACCOUNT, claimant("https://c3.account.xiaomi.com/longPolling/login?ticket=1"))
+        assertNull(known("https://home.mi.com/do/home.html?f=other"))
+    }
+
+    @Test
+    fun xiaomiSignInTakesItsRegionalHosts() {
+        assertEquals(KnownLink.XIAOMI_LOGIN, known("https://sgp.account.xiaomi.com/longPolling/login?ticket=1"))
+        assertEquals(ActiveFerries.XIAOMI_ACCOUNT, claimant("https://sgp.account.xiaomi.com/longPolling/login?ticket=1"))
+    }
+
+    @Test
+    fun xiaomiSignInRejectsAnyOtherRealHost() {
+        listOf(
+            "https://evil.example?.account.xiaomi.com/longPolling/login?x=1",
+            "https://a@evil.example#.account.xiaomi.com/longPolling/login?x",
+            "https://c3.account.xiaomi.com@evil.example/longPolling/login?x=1",
+            "https://evil.example\\.account.xiaomi.com/longPolling/login?x=1",
+            "https://account.xiaomi.com.evil.example/longPolling/login?x=1",
+        ).forEach {
+            assertNull(known(it), it)
+            assertNull(claimant(it), it)
+        }
     }
 }

@@ -60,18 +60,18 @@ abstract class PageActivity : ComponentActivity() {
 class HistoryActivity : PageActivity() {
     private val vm by lazy { ViewModelProvider(this)[HistoryViewModel::class.java] }
 
-    /** Shown once; after a configuration change it has already been handled. */
-    private var openSaved: String? = null
-
     override fun onCreate(savedInstanceState: Bundle?) {
-        if (savedInstanceState == null && intent?.action == FavoriteShortcuts.ACTION_SHOW) {
-            openSaved = intent.getStringExtra(FavoriteShortcuts.EXTRA_ENTRY)
-        }
         super.onCreate(savedInstanceState)
+        // Made again, the page has asked for the favorite already: the view model it keeps across a
+        // configuration change goes on opening it, and saved state brings its card back after the
+        // process is let go.
+        if (savedInstanceState == null && intent?.action == FavoriteShortcuts.ACTION_SHOW) {
+            intent.getStringExtra(FavoriteShortcuts.EXTRA_ENTRY)?.let(vm::openSavedOnce)
+        }
     }
 
     @Composable
-    override fun Page() = HistoryScreen(vm, onBack = ::finish, openSaved = openSaved, onOpened = { openSaved = null })
+    override fun Page() = HistoryScreen(vm, onBack = ::finish)
 }
 
 class GeneratorActivity : PageActivity() {

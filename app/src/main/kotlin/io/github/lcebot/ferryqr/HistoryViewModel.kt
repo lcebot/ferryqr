@@ -12,7 +12,6 @@ import io.github.lcebot.ferryqr.dispatch.ReadContent
 import io.github.lcebot.ferryqr.dispatch.ResultCard
 import io.github.lcebot.ferryqr.history.HistoryEntry
 import io.github.lcebot.ferryqr.history.HistoryStore
-import io.github.lcebot.ferryqr.history.isSaved
 import io.github.lcebot.ferryqr.history.savedForm
 import java.io.OutputStream
 import java.time.Instant
@@ -175,14 +174,14 @@ class HistoryViewModel(app: Application, private val saved: SavedStateHandle) : 
             CLEAR_DIALOG -> _dialog.value = HistoryDialog.Clear
             SUGGEST_TILES_DIALOG -> _dialog.value = HistoryDialog.SuggestTiles
             RENAME_DIALOG -> viewModelScope.launch {
-                val entry = dialogEntry?.let { kept -> store.find { isSaved(it, kept) } }
+                val entry = dialogEntry?.let { store.findSaved(it) }
                 val stillKept = saved.get<String>(DIALOG_KEY) == RENAME_DIALOG && saved.get<String>(DIALOG_ENTRY_KEY) == dialogEntry
                 if (stillKept) show(entry?.let { HistoryDialog.Rename(it) })
             }
         }
         saved.get<String>(SHOWING_KEY)?.let { kept ->
             viewModelScope.launch {
-                val entry = store.find { isSaved(it, kept) }
+                val entry = store.findSaved(kept)
                 if (saved.get<String>(SHOWING_KEY) == kept) open(entry)
             }
         }
@@ -213,9 +212,13 @@ class HistoryViewModel(app: Application, private val saved: SavedStateHandle) : 
         cards.show(entry?.let { CardSource.Read(it.content, Origin.HISTORY, it.time) }, keep = same)
     }
 
-    /** Opens the entry kept as [saved], a [savedForm] from a favorite's app shortcut, once the history is read. */
-    suspend fun openSaved(saved: String) {
-        store.find { isSaved(it, saved) }?.let(::open)
+    /**
+     * Opens the entry kept as [saved], a [savedForm] from a favorite's app shortcut, once the history
+     * is read. The page asks only when it first starts, and the search runs in the view model's
+     * scope, so the activity being made again before the history is read does not lose it.
+     */
+    fun openSavedOnce(saved: String) {
+        viewModelScope.launch { store.findSaved(saved)?.let(::open) }
     }
 
     /**

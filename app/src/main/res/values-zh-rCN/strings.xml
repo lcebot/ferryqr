@@ -55,6 +55,7 @@
     <string name="wifi_password_invalid">密码无效，无法自动连接</string>
 
     <string name="open">在浏览器中打开</string>
+    <string name="open_link">打开</string>
     <string name="app_alipay">支付宝</string>
     <string name="open_in_app">在%1$s中打开</string>
     <string name="scan_again_in_app">在%1$s中再次扫码</string>
@@ -219,7 +220,7 @@
     <string name="enlarge_stretch">拉高</string>
     <string name="enlarge_stretch_desc">保持水平并向上拉伸条形码。</string>
     <string name="enlarge_full_screen">全屏</string>
-    <string name="enlarge_full_screen_desc">自动横屏并覆盖整个窗口，保持水平并向上拉伸条形码。</string>
+    <string name="enlarge_full_screen_desc">覆盖整个窗口，保持水平并向上拉伸条形码；屏幕可旋转时自动横屏。</string>
     <string name="settings_full_brightness">放大时强制最高亮度</string>
     <string name="settings_full_brightness_desc">放大二维码时将屏幕调到最亮，缩小后恢复。</string>
     <string name="settings_remember_format">记住上次使用的码制</string>
@@ -312,9 +313,9 @@
     <string name="code_save_failed">无法保存图片</string>
     <string name="code_share">分享图片</string>
     <string name="code_share_failed">无法分享图片</string>
-    <string name="generate_too_long">内容超出%1$s的容量，可改用%2$s。</string>
+    <string name="generate_too_long">内容超出%1$s的容量，可改用%2$s</string>
     <string name="generate_too_long_all">内容超出所有码制的容量</string>
-    <string name="generate_unfit">%1$s：%2$s，可改用%3$s。</string>
+    <string name="generate_unfit">%1$s：%2$s，可改用%3$s</string>
     <string name="generate_unfit_all">%1$s：%2$s</string>
     <string name="format_auto">自动：%1$s</string>
     <string name="format_auto_desc">根据内容自动选择码制</string>

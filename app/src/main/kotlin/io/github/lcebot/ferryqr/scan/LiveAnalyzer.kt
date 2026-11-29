@@ -41,7 +41,7 @@ private const val MINI_CONFIRMATIONS = 2
 /** Looks further apart than this do not count as agreeing. */
 private const val MINI_KEEP_MS = 1500L
 
-/** A dismissed code is ignored until it has been out of view this long. */
+/** A code the user moved on from is ignored until it has been out of view this long. */
 private const val MUTE_KEEP_MS = 1500L
 
 /**
@@ -89,10 +89,11 @@ sealed interface LiveReport {
 }
 
 /**
- * Codes the user dismissed: those read as [texts], and with [miniCode] the unread mini program code
- * in view. Each dismissal is its own, and the analyzer mutes it the first time it meets it.
+ * What the camera offered in one result: the codes read as [texts], and with [miniCode] an unread
+ * mini program code. The scanner mutes it once the user moves on from the result. Each outcome is
+ * its own, and the analyzer mutes it the first time it meets it.
  */
-class Dismissal(val texts: Set<String>, val miniCode: Boolean)
+class CameraOutcome(val texts: Set<String>, val miniCode: Boolean)
 
 /**
  * Reads every code in view, as a set. Each frame, zxing-cpp reads what it can and points out QR
@@ -108,7 +109,7 @@ class Dismissal(val texts: Set<String>, val miniCode: Boolean)
  * Until [WeChatEngine.isReady], which the scanner's warm-up brings about off this thread, frames are
  * read with zxing-cpp alone, so a code in view as the scanner opens is not held up by the loading.
  *
- * Codes the user dismissed are muted: they are dropped as soon as they are read, before anything
+ * Codes the user moved on from are muted: they are dropped as soon as they are read, before anything
  * costly runs on them, until they have left the view.
  *
  * Whether it reads at all is the scanner's [command], read once per frame. Each stretch of reading
@@ -134,7 +135,7 @@ class LiveAnalyzer(
         data object Hold : Command
 
         /** Frames are read for [generation], with [mutes] muted from the first frame the analyzer meets it on. */
-        class Read(val generation: Long, val mutes: Dismissal) : Command
+        class Read(val generation: Long, val mutes: CameraOutcome) : Command
 
         /** Frames are read for [generation], with nothing muted. */
         class Reset(val generation: Long) : Command
@@ -305,10 +306,10 @@ class LiveAnalyzer(
         }
     }
 
-    /** The codes the user dismissed, and an unread mini program code if one was, until they leave the view. */
+    /** The codes the user moved on from, and an unread mini program code if one was, until they leave the view. */
     private class Mutes {
-        /** The dismissal muted last, which a generation that carries it again leaves as it is. */
-        private var applied: Dismissal? = null
+        /** The outcome muted last, which a generation that carries it again leaves as it is. */
+        private var applied: CameraOutcome? = null
 
         private var texts: Set<String> = emptySet()
         private var seenAt = 0L
@@ -320,12 +321,12 @@ class LiveAnalyzer(
         /** Where each muted code was read last, so the regions there are not read again. */
         private val readAt = HashMap<String, RectF>()
 
-        /** Mutes [dismissal] in place of what was muted, as seen at [now], unless it was muted already. */
-        fun mute(dismissal: Dismissal, now: Long) {
-            if (dismissal === applied) return
-            applied = dismissal
-            texts = dismissal.texts
-            miniCode = dismissal.miniCode
+        /** Mutes [outcome] in place of what was muted, as seen at [now], unless it was muted already. */
+        fun mute(outcome: CameraOutcome, now: Long) {
+            if (outcome === applied) return
+            applied = outcome
+            texts = outcome.texts
+            miniCode = outcome.miniCode
             seenAt = now
             readAt.clear()
         }
@@ -596,7 +597,7 @@ class LiveAnalyzer(
 
     /**
      * With nothing read, a mini program code that cannot be read is offered to WeChat once looks
-     * enough agree on it; a dismissed one stays muted until it has left the view.
+     * enough agree on it; one the user moved on from stays muted until it has left the view.
      */
     private fun offerUnreadMiniCode(frame: UprightFrame, now: Long) {
         if (mutes.miniCode) return
