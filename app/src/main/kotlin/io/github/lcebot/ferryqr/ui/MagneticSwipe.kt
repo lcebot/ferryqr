@@ -13,6 +13,7 @@ import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
@@ -93,6 +94,14 @@ internal class Magnet(rounds: Int = Corners.ALL) {
 
     /** Steps all of the values together, so the pulls bearing on the entry only send them on. */
     val loop = FollowerLoop { all }
+
+    /**
+     * The pose a pull of the entry's own gives it, which its swipe starts from, so what the swipe
+     * shows behind it is where that pull has it from the first frame. Null for a pull that takes no
+     * part with the entry, and before the entry is composed.
+     */
+    var ownPose: (Pull) -> Pose? = { null }
+        internal set
 }
 
 /** A follower for [corner] when [rounds] holds it, else null. */
@@ -172,12 +181,18 @@ internal fun rememberMagnet(
     val quick by rememberUpdatedState(MaterialTheme.motionScheme.fastSpatialSpec<Float>())
     val relation by rememberUpdatedState(relate)
     val own by rememberUpdatedState(key)
+    SideEffect {
+        magnet.ownPose = { pull -> relation(pull)?.let { contribution(pull, it, detachAt).pose } }
+    }
     LaunchedEffect(list, magnet, detachAt, nearestShare) {
         launch { magnet.loop.run() }
         var last: Map<PullView, Contribution> = emptyMap()
         snapshotFlow {
             val bearing = list.pulls.mapNotNull { pull -> relation(pull)?.let { contribution(pull, it, detachAt) } }
-            bearing.lastOrNull { it.pull.key == own }?.let { listOf(it) } ?: bearing
+            // An entry pulled itself follows only its own finger, until it is let go to come back,
+            // when it returns to where the other pulls have it; one let go to act keeps its own.
+            bearing.lastOrNull { it.pull.key == own && (it.phase != PullPhase.Released || it.dismissing) }
+                ?.let { listOf(it) } ?: bearing
         }.collect { current ->
             // Each pull that changed phase, or came to bear on the entry or stopped, sets the
             // springs as it would alone; the one follower of each value then follows all of them

@@ -209,11 +209,6 @@ internal class EntrySwipe {
         val leaning = magnet.lean.value.value
         val moving = shift.value.velocity
         val from = shift.value.value + leaning
-        // The shift first, which may wait for a release still running to stop, then the lean
-        // straight after it, so no frame shows the one moved without the other.
-        if (leaning != 0f) shift.value.snapTo(from)
-        magnet.lean.snapTo(0f)
-        if (from != 0f) shift.animateWith(setup.quick, moving) else shift.stopAnimating()
         // An attached entry shows a share of the finger's travel and a loose one all of it, so the
         // finger's travel that shows the entry where it is depends on which it is taken as: attached
         // while it shows less than an attached entry can, loose beyond that.
@@ -222,6 +217,14 @@ internal class EntrySwipe {
             finger = if (loose) from else from / PULLED_SHARE
             if (loose) phase = PullPhase.Detached
         }
+        // The shift first, which may wait for a release still running to stop, then the lean and
+        // what the swipe shows behind the entry straight after it, so no frame shows one moved
+        // without the others: the backdrop starts where the new pull has it rather than springing
+        // there from where the other fingers had it.
+        if (leaning != 0f) shift.value.snapTo(from)
+        magnet.lean.snapTo(0f)
+        magnet.ownPose(swiped)?.let { magnet.backdrop.snapTo(it.backdrop) }
+        if (from != 0f) shift.animateWith(setup.quick, moving) else shift.stopAnimating()
         // The pull of a release caught before it settled gives way to the new one at once, so the
         // entry never pulls its neighbours twice.
         pull?.let { list.pulls.remove(it) }
@@ -330,6 +333,7 @@ internal class EntrySwipe {
                     if ((side > 0f) != rtl) {
                         setup.onFavorite(entry, !entry.favorite)
                         if (!setup.leavesOnFavorite) {
+                            rejoin()
                             shift.value.animateTo(0f, setup.settle)
                             acting = false
                         } else {
@@ -340,6 +344,7 @@ internal class EntrySwipe {
                         vanish()
                     }
                 } else {
+                    rejoin()
                     shift.value.animateTo(0f, setup.settle, velocity)
                 }
             } finally {
@@ -351,6 +356,17 @@ internal class EntrySwipe {
                 }
             }
         }
+    }
+
+    /**
+     * Lets the entry coming back into its place lean with the other fingers again as it comes, from
+     * the rest its own pull held its lean at, so it ends where they have it, together with its shift
+     * ending at rest, rather than reaching its place first and then leaning out to them.
+     */
+    private fun rejoin() {
+        val lean = setup.magnet.lean
+        lean.animateWith(setup.settle, 0f)
+        lean.held = false
     }
 
     /**
