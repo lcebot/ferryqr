@@ -108,11 +108,14 @@ fun TiltedCode(code: Bitmap, area: DpSize, shape: Shape, modifier: Modifier, tap
         val width = constraints.maxWidth
         val height = constraints.maxHeight
         val degrees = angle.value
-        // The spring turning the card may run a little past level, where the fit and the span are
-        // the same as for the angle on the other side.
-        val codeHeight = tiltFit(width.toFloat(), height.toFloat(), ratio, margin, abs(degrees))
+        // The fit takes the signed angle, so a spring running a little past level carries the card
+        // on growing for those frames and it settles back as the turn does, one overshoot. Fitted
+        // by the angle's size, it would shrink past level and grow again, a dip as large as a
+        // degree's turn costs a code held by the area's height. It spills a pixel or two meanwhile.
+        val codeHeight = tiltFit(width.toFloat(), height.toFloat(), ratio, margin, degrees)
         val cardWidth = codeHeight * ratio + 2 * margin
         val cardHeight = codeHeight + 2 * margin
+        // Past level, the span is the same as for the angle on the other side.
         val radians = Math.toRadians(degrees.toDouble())
         val c = abs(cos(radians).toFloat())
         val s = abs(sin(radians).toFloat())

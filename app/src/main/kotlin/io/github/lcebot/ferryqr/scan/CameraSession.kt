@@ -161,7 +161,7 @@ internal sealed interface CameraStatus {
  */
 @Stable
 class Torch internal constructor(private val target: CameraTarget) {
-    /** Whether the bound camera has a flash unit to light. */
+    /** Whether the bound camera has a flash unit to light, offered once its picture shows. */
     var available by mutableStateOf(false)
         internal set
 
@@ -207,6 +207,13 @@ internal class ScannerCamera(zxing: ZxingEngine, wechat: WeChatEngine, report: (
 
     /** Where the camera bound last is, which alone tells the viewfinder, the page and the scanner what it does. */
     val status: StateFlow<CameraStatus> = _status.asStateFlow()
+
+    /**
+     * Whether the bound camera's picture shows, the one time a tap, a pinch or the torch acts on
+     * what the user sees. Between a reset and the next camera's first frame the viewfinder holds a
+     * frozen still, where they would act on a camera the user cannot see.
+     */
+    val showing: Boolean get() = _status.value == CameraStatus.Live
 
     private val _resets = MutableStateFlow<CameraReset?>(null)
 
@@ -256,6 +263,8 @@ internal class ScannerCamera(zxing: ZxingEngine, wechat: WeChatEngine, report: (
             target.set(camera)
         }
 
+        val hasFlash: Boolean get() = camera.cameraInfo.hasFlashUnit()
+
         /** Whether this is the binding the status follows, bound last and not retired. */
         val counts: Boolean get() = current === this && !retired
 
@@ -281,7 +290,6 @@ internal class ScannerCamera(zxing: ZxingEngine, wechat: WeChatEngine, report: (
             info.zoomState.observe(owner, zoomObserver)
             info.torchState.observe(owner, torchObserver)
             info.cameraState.observe(owner, stateObserver)
-            torch.available = info.hasFlashUnit()
             return {
                 info.zoomState.removeObserver(zoomObserver)
                 info.torchState.removeObserver(torchObserver)
@@ -393,7 +401,10 @@ internal class ScannerCamera(zxing: ZxingEngine, wechat: WeChatEngine, report: (
                     _status.value = CameraStatus.Connecting
                 }
                 binding.captures.await()
-                if (binding.counts) _status.value = CameraStatus.Live
+                if (binding.counts) {
+                    _status.value = CameraStatus.Live
+                    torch.available = binding.hasFlash
+                }
             }
     }
 
@@ -409,6 +420,7 @@ internal class ScannerCamera(zxing: ZxingEngine, wechat: WeChatEngine, report: (
      * switch lenses.
      */
     fun pinch(factor: Float): Boolean {
+        if (!showing) return false
         val bound = target.camera ?: return false
         val state = bound.cameraInfo.zoomState.value ?: return false
         autoZoom.onUserZoom()

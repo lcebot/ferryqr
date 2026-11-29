@@ -62,6 +62,13 @@ internal class MagneticList(val scope: CoroutineScope) {
      */
     val held: Boolean get() = pulls.any { it.phase != PullPhase.Released }
 
+    /**
+     * [action] for a tap or long press on the list, an entry's or a section's, done only while no
+     * finger [holds][held] a swipe, so rows, tiles and section controls refuse the same touches. The
+     * press still ripples and vibrates as any does; only what it would do is left undone.
+     */
+    fun unlessHeld(action: () -> Unit): () -> Unit = { if (!held) action() }
+
     /** The entries swiped away and deleted, while undoing can bring them back. */
     val departures = SwipeDepartures(scope)
 

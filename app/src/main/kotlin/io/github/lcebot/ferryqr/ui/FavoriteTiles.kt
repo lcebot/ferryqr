@@ -246,11 +246,11 @@ private fun TileSlot(
             shape = shape,
             lifted = session.hand == tile,
             raised = swipe.engaged,
-            onClick = {
+            onClick = list.unlessHeld {
                 // While a tile is in hand, a tap opens nothing, neither a second finger's nor the
                 // lifting of the finger that picked this one up without moving it, which the tile
                 // sees before its pick-up sets it down.
-                if (visible && !list.held && session.hand == null) actions.onOpen(entry)
+                if (visible && session.hand == null) actions.onOpen(entry)
             },
             // Without a finger to drag with, the order changes a tile at a time.
             modifier = Modifier.semantics {

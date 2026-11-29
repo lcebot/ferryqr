@@ -284,11 +284,9 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
                                     reorderable = section.reorderable,
                                     reordering = section.reordering,
                                     // Refused while a finger holds a swipe, as the entries' taps are.
-                                    onReorder = {
-                                        if (!magnetic.held) {
-                                            haptics.tap()
-                                            if (favoriteDrag.active) favoriteDrag.finish(settle) else favoriteDrag.start()
-                                        }
+                                    onReorder = magnetic.unlessHeld {
+                                        haptics.tap()
+                                        if (favoriteDrag.active) favoriteDrag.finish(settle) else favoriteDrag.start()
                                     },
                                     modifier = animateRow(itemsMove),
                                 )

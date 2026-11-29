@@ -153,7 +153,7 @@ internal fun CameraPreview(
                     }
                     .pointerInput(shown, scanning) {
                         detectTapGestures { at ->
-                            if (!scanning) return@detectTapGestures
+                            if (!scanning || !camera.showing) return@detectTapGestures
                             val onSurface = with(transformer) { at.transform() }
                             val point = SurfaceOrientedMeteringPointFactory(
                                 shown.resolution.width.toFloat(),
