@@ -35,7 +35,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.github.lcebot.ferryqr.AppSettings
 import io.github.lcebot.ferryqr.R
 import io.github.lcebot.ferryqr.dispatch.ActiveFerries
 import io.github.lcebot.ferryqr.dispatch.ActiveFerry
@@ -231,10 +230,10 @@ private fun AppRow(
 /** An app the module works in. [installed] is null until the page has asked. */
 @Composable
 private fun AppSettingItem(app: AppSetting, installed: Boolean?, shape: Shape) {
-    val context = LocalContext.current
+    val settings = rememberAppSettings()
     val name = stringResource(app.name)
     val state by OpenInModule.state(app.pkg).collectAsStateWithLifecycle()
-    val cameraFeedSetting = remember(app.pkg) { AppSettings.of(context).cameraFeed(app.pkg) }
+    val cameraFeedSetting = remember(app.pkg) { settings.cameraFeed(app.pkg) }
     val cameraFeed by cameraFeedSetting.flow.collectAsStateWithLifecycle()
     val method = app.fixed ?: if (cameraFeed) Method.Camera else Method.Direct
     val working = installed == true && (state == ModuleState.Loaded || state == ModuleState.Enabled)

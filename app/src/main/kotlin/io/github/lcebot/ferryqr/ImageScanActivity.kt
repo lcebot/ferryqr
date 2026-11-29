@@ -71,7 +71,7 @@ sealed interface ImageScan {
      * The [codes] found, each with its crop when it was only located and, when there are several, its
      * thumbnail; or with none, [miniCrop], the one mini program code located when nothing was read.
      */
-    class Read(val codes: List<StillCode>, val miniCrop: Bitmap?) : ImageScan
+    class Read(val codes: List<SheetCode>, val miniCrop: Bitmap?) : ImageScan
 
     companion object {
         fun of(scan: StillScan): ImageScan = when (scan) {
@@ -89,7 +89,7 @@ sealed interface ImageScan {
                 val many = kept.size > 1
                 Read(
                     codes = kept.map { (code, crop) ->
-                        StillCode(code.found, code.content, if (many) code.found.thumbnail(frame) else null, crop)
+                        SheetCode(code, if (many) code.found.thumbnail(frame) else null, crop)
                     },
                     miniCrop = null,
                 ).also { scan.release() }
@@ -97,6 +97,12 @@ sealed interface ImageScan {
         }
     }
 }
+
+/**
+ * A [code] of an image as its sheet shows it, with the pictures the sheet keeps of it once the image
+ * goes: the [crop] of a code only located, for WeChat, and a [thumbnail] for its chooser.
+ */
+class SheetCode(val code: PickCode, val thumbnail: Bitmap?, val crop: Bitmap?)
 
 class ImageScanViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -157,7 +163,7 @@ class ImageScanViewModel(app: Application) : AndroidViewModel(app) {
         shown = scan to index
         val source = if (index != null) {
             val code = scan.codes[index]
-            val content = code.content
+            val content = code.code.content
             if (content != recorded) {
                 recorded = content
                 if (content != null) history.record(content)

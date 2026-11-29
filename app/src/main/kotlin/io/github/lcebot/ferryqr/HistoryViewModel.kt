@@ -18,12 +18,15 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -64,10 +67,18 @@ class HistoryLists private constructor(
 
         /**
          * The lists of [entries] in the language of [context], naming every entry not named yet,
-         * which runs the patterns of every link FerryQR knows on each.
+         * which runs the patterns of every link FerryQR knows on each. It stops between entries once
+         * cancelled, so a newer history waits for one entry at most; the names already made stay
+         * known to [ReadContent], so the next pass does not make them again.
          */
-        fun named(context: Context, entries: List<HistoryEntry>): HistoryLists =
-            HistoryLists(entries, entries.associate { it.text to it.content.names(context, it.label) })
+        suspend fun named(context: Context, entries: List<HistoryEntry>): HistoryLists {
+            val names = HashMap<String, ContentNames>(entries.size)
+            for (entry in entries) {
+                currentCoroutineContext().ensureActive()
+                names[entry.text] = entry.content.names(context, entry.label)
+            }
+            return HistoryLists(entries, names)
+        }
     }
 }
 
@@ -125,10 +136,12 @@ class HistoryViewModel(app: Application, private val saved: SavedStateHandle) : 
      * named yet in the current language are made off the main thread. When every entry is named,
      * as after a delete, a favorite or a reorder, or on a page opened again, the lists are made on
      * the main thread at once, so the change reaches the rows in its own frame and the page shows
-     * its list from the first frame.
+     * its list from the first frame. A change made while entries are still being named, as after a
+     * change of language, calls that naming off rather than waiting behind it.
      */
+    @OptIn(ExperimentalCoroutinesApi::class)
     val lists: StateFlow<HistoryLists?> = combine(store.entries, languages) { entries, _ -> entries }
-        .map { entries ->
+        .mapLatest { entries ->
             entries?.let { HistoryLists.ifNamed(app, it) ?: withContext(Dispatchers.Default) { HistoryLists.named(app, it) } }
         }
         .stateIn(viewModelScope, SharingStarted.Eagerly, store.entries.value?.let { HistoryLists.ifNamed(app, it) })

@@ -34,7 +34,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
@@ -96,13 +95,13 @@ private fun FerryEntry(onOpen: () -> Unit, shape: Shape) {
 /** Which kinds of sensitive content are kept in history after a scan, one switch for each. */
 @Composable
 private fun HistorySettings() {
-    val context = LocalContext.current
+    val settings = rememberAppSettings()
     val haptics = rememberHaptics()
     // Named for what the switches do, so on reads as kept.
     SettingsSection(R.string.settings_keep_title, intro = R.string.settings_keep_intro) {
         SensitiveKind.entries.forEach { kind ->
             row { shape ->
-                val setting = remember(kind) { AppSettings.of(context).keeps(kind) }
+                val setting = remember(kind) { settings.keeps(kind) }
                 val keep by setting.flow.collectAsStateWithLifecycle()
                 SwitchItem(
                     title = keptLabel(kind),
@@ -125,9 +124,8 @@ private fun HistorySettings() {
  */
 @Composable
 private fun FavoriteSettings() {
-    val context = LocalContext.current
     val haptics = rememberHaptics()
-    val settings = remember { AppSettings.of(context) }
+    val settings = rememberAppSettings()
     val tiles by settings.favoriteTiles.flow.collectAsStateWithLifecycle()
     val grid by settings.tileGrid.flow.collectAsStateWithLifecycle()
     val naming by settings.namesFavorites.flow.collectAsStateWithLifecycle()
@@ -257,9 +255,8 @@ private fun FavoriteSettings() {
 /** How enlarged codes are shown: long codes tilted or stretched, and the screen at full brightness. */
 @Composable
 private fun DisplaySettings() {
-    val context = LocalContext.current
     val haptics = rememberHaptics()
-    val settings = remember { AppSettings.of(context) }
+    val settings = rememberAppSettings()
     val mode by settings.longCodeEnlarge.flow.collectAsStateWithLifecycle()
     val bright by settings.fullBrightness.flow.collectAsStateWithLifecycle()
     SettingsSection(R.string.settings_display_title) {
@@ -321,9 +318,8 @@ private fun ChoiceDescription(@StringRes description: Int) {
 /** Whether the create page starts with the format chosen last time rather than choosing one itself. */
 @Composable
 private fun CreateSettings() {
-    val context = LocalContext.current
     val haptics = rememberHaptics()
-    val settings = remember { AppSettings.of(context) }
+    val settings = rememberAppSettings()
     val keepFormat by settings.rememberFormat.flow.collectAsStateWithLifecycle()
     SettingsSection(R.string.generate_title) {
         row { shape ->

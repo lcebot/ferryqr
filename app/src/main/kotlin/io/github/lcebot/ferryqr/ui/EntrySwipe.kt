@@ -126,10 +126,18 @@ internal class EntrySwipe {
 
     /**
      * Whether the entry, taken away by its action, is hidden where it flew to, out of the window,
-     * once what the swipe showed behind it has faded, until a finger or undo brings it back.
+     * once what the swipe showed behind it has faded, until a finger or undo brings it back. Rows
+     * and tiles alike are then not placed at all, so nothing of it is drawn or takes a touch.
      */
-    var vanished by mutableStateOf(false)
+    var hidden by mutableStateOf(false)
         private set
+
+    /**
+     * Whether the entry comes into view at once rather than fading in, as rows and tiles alike read
+     * it: brought back by undo, its [presence] [Presence.Returning], it flies back into its place in
+     * view, as one its swipe is acting on, flying off or back, is in view already.
+     */
+    fun showsAtOnce(presence: Presence): Boolean = presence == Presence.Returning || acting
 
     /** Whether the swipe holds the entry apart from the rest: under a finger, settling, flying off or flying back. */
     val engaged: Boolean get() = pull != null || acting
@@ -190,7 +198,7 @@ internal class EntrySwipe {
         list.departures.caught(setup.entry.text, this)
         list.scope.launch { backdrop.snapTo(1f) }
         acting = false
-        vanished = false
+        hidden = false
         shift.held = false
         shift.value.updateBounds(null, null)
         tracker.resetTracking()
@@ -347,12 +355,11 @@ internal class EntrySwipe {
 
     /**
      * Takes the entry its action has taken away, already out of the window, from view: what the swipe
-     * showed behind it fades, and the entry is then hidden where it is, as rows and tiles alike read
-     * from [vanished], so nothing of it is left to take a touch.
+     * showed behind it fades, and the entry is then [hidden] where it is.
      */
     private suspend fun vanish() {
         backdrop.animateTo(0f, setup.fade)
-        vanished = true
+        hidden = true
     }
 
     /**
@@ -361,7 +368,7 @@ internal class EntrySwipe {
      */
     suspend fun comeBack() {
         release?.cancel()
-        vanished = false
+        hidden = false
         coroutineScope {
             launch {
                 backdrop.snapTo(0f)

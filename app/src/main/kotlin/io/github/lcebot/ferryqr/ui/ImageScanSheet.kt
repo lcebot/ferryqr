@@ -48,18 +48,21 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.lcebot.ferryqr.ImageScan
 import io.github.lcebot.ferryqr.ImageScanViewModel
 import io.github.lcebot.ferryqr.R
-import io.github.lcebot.ferryqr.StillCode
+import io.github.lcebot.ferryqr.SheetCode
 import io.github.lcebot.ferryqr.content.MINI_PROGRAM_KIND
 import io.github.lcebot.ferryqr.dispatch.CardAction
 import io.github.lcebot.ferryqr.dispatch.ResultCard
@@ -208,6 +211,9 @@ private fun SheetMessage(@DrawableRes icon: Int, @StringRes title: Int, @StringR
     }
 }
 
+/** The space between the code chooser and the card under it. */
+private val CHOOSER_GAP = 20.dp
+
 @Composable
 private fun CodesFound(
     read: ImageScan.Read,
@@ -218,24 +224,20 @@ private fun CodesFound(
     onMessage: (Int) -> Unit,
 ) {
     val haptics = rememberHaptics()
+    // Measured, so an enlarged code leaves room for the chooser and its gap above the card.
+    var chooserHeight by remember { mutableIntStateOf(0) }
+    val above = if (read.codes.size > 1) with(LocalDensity.current) { chooserHeight.toDp() } + CHOOSER_GAP else 0.dp
     Column(
-        modifier = Modifier
-            .verticalScroll(rememberScrollState())
-            .padding(bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
+        modifier = Modifier.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(CHOOSER_GAP),
     ) {
         if (read.codes.size > 1) {
-            CodeChooser(read.codes, selected) { picked ->
+            CodeChooser(read.codes, selected, Modifier.onSizeChanged { chooserHeight = it.height }) { picked ->
                 if (picked != selected) haptics.step()
                 onSelect(picked)
             }
         }
-        CardCrossfade(
-            card = card,
-            onAction = onAction,
-            onMessage = onMessage,
-            cardModifier = Modifier.padding(horizontal = 24.dp),
-        )
+        CardCrossfade(card = card, onAction = onAction, onMessage = onMessage, above = above)
     }
 }
 
@@ -246,15 +248,12 @@ private fun MiniFound(card: ResultCard, onAction: (CardAction) -> Unit, onMessag
         card = card,
         onAction = onAction,
         onMessage = onMessage,
-        cardModifier = Modifier
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp)
-            .padding(bottom = 24.dp),
+        cardModifier = Modifier.verticalScroll(rememberScrollState()),
     )
 }
 
 /**
- * [card] with [cardModifier], crossfading into the next one while the sheet resizes to it. Keyed on
+ * [card] with [cardModifier], leaving room for [above] when its code is enlarged, crossfading into the next one while the sheet resizes to it. Keyed on
  * the code, so a card built again as an app becomes ready updates in place and keeps what was done
  * on it, while another code crossfades in. The card shown stays until the next one is ready.
  */
@@ -263,7 +262,8 @@ private fun CardCrossfade(
     card: ResultCard,
     onAction: (CardAction) -> Unit,
     onMessage: (Int) -> Unit,
-    cardModifier: Modifier,
+    cardModifier: Modifier = Modifier,
+    above: Dp = 0.dp,
 ) {
     val fade = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
     val resize = MaterialTheme.motionScheme.defaultSpatialSpec<IntSize>()
@@ -273,25 +273,30 @@ private fun CardCrossfade(
         transitionSpec = { crossfadeResizing(fade, resize) },
         label = "image-card",
     ) { shown ->
-        ResultCardContent(card = shown, onAction = onAction, onMessage = onMessage, modifier = cardModifier)
+        ResultCardContent(card = shown, onAction = onAction, onMessage = onMessage, modifier = cardModifier, above = above)
     }
 }
 
 /** Shown above the card only when the image holds several codes. */
 @Composable
-private fun CodeChooser(codes: List<StillCode>, selected: Int, onSelect: (Int) -> Unit) {
-    Column {
-        // The header's own inset counts toward the 24dp the sheet's content keeps from its edges.
+private fun CodeChooser(
+    codes: List<SheetCode>,
+    selected: Int,
+    modifier: Modifier = Modifier,
+    onSelect: (Int) -> Unit,
+) {
+    Column(modifier) {
+        // The header's own inset counts toward the margin the card keeps from the sheet's edges.
         SectionHeader(
             pluralStringResource(R.plurals.image_code_count, codes.size, codes.size),
-            Modifier.padding(horizontal = 24.dp - LIST_TEXT_INSET),
+            Modifier.padding(horizontal = CARD_MARGIN - LIST_TEXT_INSET),
             top = 0.dp,
         )
         LazyRow(
-            contentPadding = PaddingValues(horizontal = 24.dp),
+            contentPadding = PaddingValues(horizontal = CARD_MARGIN),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            itemsIndexed(codes, key = { _, code -> code.found.key }) { index, code ->
+            itemsIndexed(codes, key = { _, code -> code.code.found.key }) { index, code ->
                 CodeTile(code, index == selected) { onSelect(index) }
             }
         }
@@ -299,10 +304,10 @@ private fun CodeChooser(codes: List<StillCode>, selected: Int, onSelect: (Int) -
 }
 
 @Composable
-private fun CodeTile(code: StillCode, selected: Boolean, onClick: () -> Unit) {
+private fun CodeTile(code: SheetCode, selected: Boolean, onClick: () -> Unit) {
     val thumbnail = remember(code.thumbnail) { code.thumbnail?.asImageBitmap() }
     // Only a mini program code located but not read comes without content.
-    val content = code.content
+    val content = code.code.content
     val kind = content?.kind ?: MINI_PROGRAM_KIND
     val description = codeDescription(content)
     val effects = MaterialTheme.motionScheme.fastEffectsSpec<Color>()

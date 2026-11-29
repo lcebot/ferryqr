@@ -5,7 +5,6 @@ import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
-import io.github.lcebot.ferryqr.content.Classifier
 import io.github.lcebot.ferryqr.content.WebPayload
 import io.github.lcebot.ferryqr.openin.OpenInApps
 import io.github.lcebot.ferryqr.openin.OpenInModule
@@ -86,23 +85,20 @@ internal object Meituan {
 
 /**
  * Xiaomi apps reached through private intents that no generic link resolution can find, for the
- * links [KnownLink] lists. Each takes the link as printed, which it opens as the URL a browser
- * reads it as, so the app opens the host the card shows.
+ * links [KnownLink] lists, each handed as [WebPayload.handoff] gives it.
  */
 internal object Xiaomi {
     const val ACCOUNT = "com.xiaomi.account"
     const val MI_HOME = "com.xiaomi.smarthome"
 
-    private fun url(text: String) = (Classifier.classify(text) as? WebPayload)?.url ?: text
-
     fun signIn(activity: Activity, text: String): Boolean = Launch.start(
         activity,
-        Intent(Intent.ACTION_VIEW, Uri.parse(url(text)).normalizeScheme()).setClassName(ACCOUNT, "com.xiaomi.account.ui.AccountWebActivity"),
+        Intent(Intent.ACTION_VIEW, Uri.parse(text)).setClassName(ACCOUNT, "com.xiaomi.account.ui.AccountWebActivity"),
     )
 
     /** Mi Home reads the query parameters as extras; '+' and '/' must survive query decoding. */
     fun addDevice(activity: Activity, text: String): Boolean {
-        var escaped = url(text).replace("+", "%2B")
+        var escaped = text.replace("+", "%2B")
         val queryStart = escaped.indexOf('?')
         if (queryStart >= 0) {
             escaped = escaped.substring(0, queryStart) + escaped.substring(queryStart).replace("/", "%2F")

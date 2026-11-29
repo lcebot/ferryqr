@@ -220,11 +220,11 @@ internal fun respring(before: Contribution?, after: Contribution?, bearing: List
     }
     val leans = when (phase) {
         PullPhase.Detached, PullPhase.Released -> true
-        PullPhase.Pulling -> rejoined || (before == null && after?.pose?.leans == true)
+        PullPhase.Pulling -> rejoined || (before == null && after.pose.leans)
         null -> before?.pose?.leans == true
     }
     val rounds = when (phase) {
-        PullPhase.Pulling -> rejoined || (before == null && after?.pose?.rounds == true)
+        PullPhase.Pulling -> rejoined || (before == null && after.pose.rounds)
         null -> before?.pose?.rounds == true
         else -> true
     }

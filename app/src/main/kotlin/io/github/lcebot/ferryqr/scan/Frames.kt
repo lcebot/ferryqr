@@ -9,6 +9,7 @@ import android.graphics.Rect
 import android.net.Uri
 import androidx.camera.core.ImageProxy
 import io.github.lcebot.wxcode.LumaImage
+import io.github.lcebot.wxcode.WxDecoder
 import kotlin.math.max
 import kotlin.math.roundToInt
 import org.opencv.android.Utils
@@ -39,10 +40,10 @@ class FrozenFrame(val bitmap: Bitmap) {
 }
 
 /**
- * Where [uprightGray] turns frames and the mini program check does its work, kept from one frame to
- * the next by the one thread that reads them, since new buffers for every look would keep the
- * garbage collector busy on the analysis thread just while a code waits to be read. It holds
- * nothing until OpenCV is loaded.
+ * Where [uprightGray] turns frames and the mini program check and reader do their work, kept from
+ * one frame to the next by the one thread that reads them, since new buffers for every look would
+ * keep the garbage collector busy on the analysis thread just while a code waits to be read. Its
+ * native image is made only once OpenCV is loaded.
  */
 class UprightBuffer {
     internal var mat: Mat? = null
@@ -53,6 +54,9 @@ class UprightBuffer {
     private var centroids = DoubleArray(0)
     private var hierarchy = IntArray(0)
     private var points: MatOfPoint2f? = null
+
+    /** The mini program code reader, which keeps its own working room. */
+    internal val decoder = WxDecoder()
 
     /**
      * Room for [size] grey pixels, the frame's pixels copied out for the mini program code reader.
@@ -157,7 +161,8 @@ internal fun Mat.toLuma(buffer: UprightBuffer): LumaImage {
  * several conversions of the whole frame, is made only for the steps that need colour: the frame
  * handed on with several codes to pick from, and the crop of a mini program code. Each is made at
  * most once, as are the grey pixels the mini program code reader reads, and the grey image lives in
- * [buffer], which the next frame reuses. Only once the WeChat engine is [ready] does the frame touch OpenCV.
+ * [buffer], which the next frame reuses. Only once the WeChat engine is [ready] does the frame touch
+ * OpenCV; until then a deep read cuts its region from the luma plane alone.
  */
 internal class UprightFrame(private val image: ImageProxy, val buffer: UprightBuffer, val ready: Boolean) : RegionSource {
     private val turned = image.imageInfo.rotationDegrees % 180 != 0
@@ -180,7 +185,7 @@ internal class UprightFrame(private val image: ImageProxy, val buffer: UprightBu
 
     fun bitmap(): Bitmap = bitmap ?: image.toUprightBitmap().also { bitmap = it }
 
-    /** Null until OpenCV is loaded; the colour bitmap stands in for it until then. */
+    /** Null until OpenCV is loaded. */
     fun gray(): Mat? {
         if (!grayTried) {
             grayTried = true
@@ -192,10 +197,10 @@ internal class UprightFrame(private val image: ImageProxy, val buffer: UprightBu
     /** The grey pixels for the mini program code reader, copied once; only asked for once [gray] has an image. */
     fun luma(): LumaImage = lumaImage ?: checkNotNull(gray()).toLuma(buffer).also { lumaImage = it }
 
-    /** Cut from the grey image, or from the colour one while there is no grey one. */
+    /** Cut from the grey image, or straight from the luma plane while there is no grey image. */
     override fun region(region: Rect, enlarged: Boolean): RegionCrop? {
         val gray = gray()
-        return if (gray != null) gray.regionCrop(region, enlarged) else bitmap().regionCrop(region, enlarged)
+        return if (gray != null) gray.regionCrop(region, enlarged) else image.lumaRegionCrop(region, enlarged)
     }
 
     fun recycle() {
@@ -357,6 +362,48 @@ private fun Mat.regionCrop(region: Rect, enlarged: Boolean): RegionCrop? {
         if (sized !== cut) sized.release()
         cut.release()
     }
+}
+
+/**
+ * [region] of this frame's upright picture, as [RegionSource.region] cuts it, read straight from the
+ * luma plane: each pixel of the cut is looked up where the frame's crop and rotation put it, so
+ * neither the whole frame nor a turned copy of it is ever made. Enlarging repeats pixels, which
+ * costs nothing beyond the lookup and is enough for the reader until the engine is ready.
+ */
+private fun ImageProxy.lumaRegionCrop(region: Rect, enlarged: Boolean): RegionCrop? {
+    val crop = cropRect
+    val rotation = imageInfo.rotationDegrees
+    val turned = rotation % 180 != 0
+    val uprightWidth = if (turned) crop.height() else crop.width()
+    val uprightHeight = if (turned) crop.width() else crop.height()
+    val r = clipped(region, uprightWidth, uprightHeight) ?: return null
+    val scale = if (enlarged) enlargement(r.width(), r.height()) else 1f
+    val width = (r.width() * scale).toInt()
+    val height = (r.height() * scale).toInt()
+    val plane = planes[0]
+    val buffer = plane.buffer
+    val rowStride = plane.rowStride
+    val pixelStride = plane.pixelStride
+    val pixels = IntArray(width * height)
+    for (y in 0 until height) {
+        val v = r.top + (y / scale).toInt()
+        for (x in 0 until width) {
+            val u = r.left + (x / scale).toInt()
+            // The upright pixel at u, v turned back into the crop, as the rotation turned it out of there.
+            val cx: Int
+            val cy: Int
+            when (rotation) {
+                90 -> { cx = v; cy = crop.height() - 1 - u }
+                180 -> { cx = crop.width() - 1 - u; cy = crop.height() - 1 - v }
+                270 -> { cx = crop.width() - 1 - v; cy = u }
+                else -> { cx = u; cy = v }
+            }
+            val luma = buffer.get((crop.top + cy) * rowStride + (crop.left + cx) * pixelStride).toInt() and 0xFF
+            pixels[y * width + x] = (0xFF shl 24) or (luma shl 16) or (luma shl 8) or luma
+        }
+    }
+    val image = Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888)
+    return RegionCrop(image, r.left, r.top, scale)
 }
 
 fun decodeStill(context: Context, uri: Uri): Bitmap? = try {

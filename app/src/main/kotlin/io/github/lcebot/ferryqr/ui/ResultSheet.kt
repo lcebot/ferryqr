@@ -23,6 +23,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -32,11 +33,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -61,21 +65,32 @@ fun ResultSheet(card: ResultCard, onClosed: (CloseReason) -> Unit) {
             card = card,
             onAction = onAction,
             onMessage = onMessage,
-            modifier = Modifier
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp)
-                .padding(bottom = 24.dp),
+            modifier = Modifier.verticalScroll(rememberScrollState()),
         )
     }
 }
+
+/** The margin a result card keeps from the sides and the bottom of its sheet. */
+internal val CARD_MARGIN = 24.dp
+
+/** The space between the parts of a result card. */
+private val CARD_GAP = 12.dp
+
+/**
+ * The height of the drag handle over a result card, Material's own: a 4dp bar with 22dp above and
+ * below it.
+ */
+private val SHEET_HANDLE = 48.dp
 
 /** A code's picture together with the format it is drawn in, and the [code] it is the base of when drawn from content. */
 private data class Drawing(val bitmap: Bitmap, val type: CodeType, val code: CodeDrawing?)
 
 /**
- * The body of a result card, shared by the scanner's sheet and the image sheet. A code drawn again
- * in history can be drawn in another format for the reader at hand, for as long as the card is open;
- * the entry keeps the format it was read in. [onMessage] shows what the code's toolbar reports.
+ * The body of a result card, shared by the scanner's sheet and the image sheet, with the margin it
+ * keeps from the sheet's sides and bottom. A code drawn again in history can be drawn in another
+ * format for the reader at hand, for as long as the card is open; the entry keeps the format it was
+ * read in. [onMessage] shows what the code's toolbar reports. [above] is what the sheet shows over
+ * the card, which an enlarged code leaves room for.
  */
 @Composable
 fun ResultCardContent(
@@ -83,12 +98,14 @@ fun ResultCardContent(
     onAction: (CardAction) -> Unit,
     onMessage: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    above: Dp = 0.dp,
 ) {
     val original = remember(card.format) { CodeType.ofReaderName(card.format) }
     // Keyed on the content rather than the card, which is built again whenever an app's readiness
     // changes, so the format picked stays until another code is shown.
     var shown by rememberSaveable(card.raw, card.format) { mutableStateOf<CodeType?>(null) }
-    var picking by remember { mutableStateOf(false) }
+    // Saved alongside, so the picker comes back with the card when the screen turns.
+    var picking by rememberSaveable(card.raw, card.format) { mutableStateOf(false) }
     // A mini program code means something only as one; its content drawn in another format would not.
     val switchable = card.exportable && card.raw.isNotEmpty() && card.format.isNotEmpty() && card.format != MINI_PROGRAM_FORMAT
     // What the card's own picture is drawn as: the original when the content fits it, as history
@@ -102,11 +119,23 @@ fun ResultCardContent(
     }
     val drawing = redrawn?.takeIf { shown != null }?.let { Drawing(it.base, it.type, it) }
         ?: card.image?.let { Drawing(it, drawnAs, card.drawing) }
+    // Measured, as it is as tall as the favorite toggle's touch target only when the card has one.
+    var kindHeight by remember { mutableIntStateOf(0) }
+    // What the sheet keeps besides an enlarged code and its hint: above the code, the drag handle,
+    // whatever the sheet shows over the card, the kind row and the gap under it; below, the card's
+    // margin.
+    val reserve = SHEET_HANDLE + above + with(LocalDensity.current) { kindHeight.toDp() } + CARD_GAP + CARD_MARGIN
     Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = modifier
+            .padding(horizontal = CARD_MARGIN)
+            .padding(bottom = CARD_MARGIN)
+            .fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(CARD_GAP),
     ) {
-        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier.fillMaxWidth().onSizeChanged { kindHeight = it.height },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Icon(painterResource(card.icon), contentDescription = null, tint = MaterialTheme.colorScheme.primary)
             Spacer(Modifier.width(8.dp))
             Text(
@@ -126,6 +155,7 @@ fun ResultCardContent(
                 format = type,
                 long = type.long && bitmap.width > bitmap.height,
                 picture = code == null,
+                reserve = reserve,
                 onChangeFormat = if (switchable) {
                     { picking = true }
                 } else {

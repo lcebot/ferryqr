@@ -5,8 +5,6 @@ package io.github.lcebot.ferryqr.ui
 import android.text.format.DateFormat
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.updateTransition
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -22,15 +20,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.PointerInputChange
-import androidx.compose.ui.input.pointer.PointerInputScope
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -47,61 +40,20 @@ import java.util.Date
 import kotlin.math.roundToInt
 
 /**
- * What a favorite row does as it is reordered: [onDragStart] picks it up, or says it was refused,
- * [onDrag] moves it by a distance down the list, and [onDragEnd] sets it down. Each favorite keeps
- * one for as long as the list does, so a row whose reordering has not changed is given the same
- * one and is not composed again.
- */
-internal class RowDrag(
-    val onDragStart: () -> Boolean,
-    val onDrag: (Float) -> Unit,
-    val onDragEnd: () -> Unit,
-)
-
-/**
- * Moves the row [drag] gives with this element's drags, after a long press when [afterLongPress].
- * Only a drag whose start picked the row up moves it and sets it down, so a second finger on another
- * row while one is held takes nothing over. The drag keeps what it picked up and always sets that
- * down as it ends, even when it is cut off, as when the mode it started in ends under the finger or
- * the row leaves, and whatever the row's reordering has become by then.
- */
-private suspend fun PointerInputScope.dragRow(afterLongPress: Boolean, drag: () -> RowDrag?) {
-    var held: RowDrag? = null
-    val start: (Offset) -> Unit = { held = drag()?.takeIf { it.onDragStart() } }
-    val end: () -> Unit = {
-        held?.onDragEnd()
-        held = null
-    }
-    val move: (PointerInputChange, Offset) -> Unit = { change, amount ->
-        change.consume()
-        held?.onDrag(amount.y)
-    }
-    try {
-        if (afterLongPress) {
-            detectDragGesturesAfterLongPress(onDragStart = start, onDragEnd = end, onDragCancel = end, onDrag = move)
-        } else {
-            detectDragGestures(onDragStart = start, onDragEnd = end, onDragCancel = end, onDrag = move)
-        }
-    } finally {
-        // Cut off, detectDragGestures says nothing, unlike the long-press detector, so what was
-        // picked up is set down here.
-        end()
-    }
-}
-
-/**
  * One entry: a tap opens it, a long press opens its menu, a swipe toward the start deletes it, and a
  * swipe toward the end makes it a favorite or stops it being one. A favorite swipe slides the row
  * back once done. The swipe works as a notification's does: the row follows the finger at half its
  * pace, pulling the rows around it, until it comes loose at [DETACH_AT] and follows the finger
  * itself. A row swiped away and deleted leaves its swipe with [list] while undoing can bring it
  * back, and brought back, it flies back into its place from where it went in its turn, as a tile
- * does. A favorite row is reordered through [drag] while [reordering], the same row showing its
- * handle meanwhile, so entering and leaving the mode moves only what the handle changes; while
- * reordering it neither opens nor swipes nor opens its menu, and a long press anywhere on it or a
- * drag on its handle picks it up, as in Android's own reorderable lists. While [lifted], it takes the
- * dragged look of the expressive list's reorder tokens. A row that becomes a favorite or stops being
- * one changes its look the same way, its time and avatar following it.
+ * does, with [swipe], which the list takes up for it so its placement can read how it shows. A
+ * favorite row is picked up through [grip] while [reordering], the same row showing its handle
+ * meanwhile, so entering and leaving the mode moves only what the handle changes; while reordering
+ * it neither opens nor swipes nor opens its menu, and a long press anywhere on it or a drag on its
+ * handle picks it up, as in Android's own reorderable lists. No row swipes while a favorite of
+ * [session] moves, as no tile does. While [lifted], it takes the dragged look of the expressive
+ * list's reorder tokens. A row that becomes a favorite or stops being one changes its look the same
+ * way, its time and avatar following it.
  */
 @Composable
 internal fun EntryRow(
@@ -112,16 +64,18 @@ internal fun EntryRow(
     count: Int,
     list: MagneticList,
     actions: EntryActions,
+    session: FavoriteDragSession,
+    swipe: EntrySwipe,
     modifier: Modifier = Modifier,
     reordering: Boolean = false,
     lifted: Boolean = false,
-    drag: RowDrag? = null,
+    grip: FavoriteGrip? = null,
 ) {
-    val held by rememberUpdatedState(drag)
+    val held = grip?.takeIf { reordering }
     val menu = remember { EntryMenuState() }
     val density = LocalDensity.current
     val magnet = rememberRowMagnet(list, entry.text, group, index, with(density) { DETACH_AT.toPx() })
-    val swipe = rememberEntrySwipe(
+    rememberEntrySwipe(
         entry = entry,
         group = group,
         index = index,
@@ -129,6 +83,7 @@ internal fun EntryRow(
         magnet = magnet,
         onDelete = actions.onDelete,
         onFavorite = actions.onFavorite,
+        swipe = swipe,
     )
     // What a swipe shows behind the row takes the row's own shape, rounding with it as it is pulled
     // and comes loose, so it matches the corners of the neighbours that round toward it.
@@ -140,13 +95,11 @@ internal fun EntryRow(
         shape = shape,
         menu = menu,
         actions = actions,
-        // Drawn above the rows around it while its swipe holds it apart, as a tile is above the
-        // tiles, so its raised shadow falls over the row after it rather than under it.
-        modifier = modifier.zIndex(if (swipe.engaged) 1f else 0f),
-        swipeEnabled = !reordering,
-        gestures = Modifier.pointerInput(entry.text, reordering) {
-            if (reordering) dragRow(afterLongPress = true) { held }
-        },
+        // Drawn above the rows around it while lifted, as a tile is above the tiles, so its raised
+        // shadow falls over the row after it rather than under it.
+        modifier = modifier.zIndex(if (entryLifted(swipe, session, entry.text)) 1f else 0f),
+        swipeEnabled = !reordering && session.canSwipe(),
+        gestures = Modifier.favoritePickUp(held, list, afterLongPress = true),
     ) {
         EntryItem(
             entry,
@@ -157,7 +110,8 @@ internal fun EntryRow(
             interactionSource = rememberLiftedInteraction(lifted),
             raised = swipe.engaged,
             reordering = reordering,
-            drag = { held },
+            grip = held,
+            list = list,
         )
     }
 }
@@ -165,7 +119,7 @@ internal fun EntryRow(
 /**
  * [listed] is the names the history lists show [entry] by. While [raised], swiped, the row takes the
  * raised elevation a swiped tile takes too. A favorite row shows its drag handle at its end while
- * [reordering], which picks it up through [drag].
+ * [reordering], which picks it up in [list] through [grip].
  */
 @Composable
 private fun EntryItem(
@@ -177,7 +131,8 @@ private fun EntryItem(
     interactionSource: MutableInteractionSource,
     raised: Boolean,
     reordering: Boolean,
-    drag: () -> RowDrag?,
+    grip: FavoriteGrip?,
+    list: MagneticList,
 ) {
     val context = LocalContext.current
     val shown = rememberNames(entry, listed)
@@ -219,7 +174,7 @@ private fun EntryItem(
                     if (timePart.present) {
                         Text(time, style = MaterialTheme.typography.labelMedium, modifier = Modifier.slotPart(timePart))
                     }
-                    if (handle.present) DragHandle(entry.text, reordering, drag, handle)
+                    if (handle.present) DragHandle(grip, list, handle)
                 }
             },
             supportingContent = { Text(stringResource(shown.kind.label), modifier = room) },
@@ -276,10 +231,10 @@ private fun Modifier.slotPart(part: SlotPart): Modifier = layout { measurable, c
  * The drag handle, in the row's trailing slot, so it lifts with the row and takes the list item's
  * dragged colours as the row is picked up. Its touch area reaches past the glyph into the gap and
  * the row's end padding, as wide as Material's minimum, so a touch anywhere in it picks the row up
- * through [drag] while [active], not only one on the glyph.
+ * in [list] through [grip], while there is one, not only one on the glyph.
  */
 @Composable
-private fun DragHandle(key: String, active: Boolean, drag: () -> RowDrag?, part: SlotPart) {
+private fun DragHandle(grip: FavoriteGrip?, list: MagneticList, part: SlotPart) {
     Box(
         Modifier
             .slotPart(part)
@@ -290,9 +245,7 @@ private fun DragHandle(key: String, active: Boolean, drag: () -> RowDrag?, part:
                 val margin = (touch - glyph) / 2
                 layout(glyph, glyph) { placeable.placeRelative(-margin, -margin) }
             }
-            .pointerInput(key, active) {
-                if (active) dragRow(afterLongPress = false, drag)
-            },
+            .favoritePickUp(grip, list, afterLongPress = false),
         contentAlignment = Alignment.Center,
     ) {
         Icon(

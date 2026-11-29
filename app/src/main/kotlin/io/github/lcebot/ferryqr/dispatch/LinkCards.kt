@@ -50,7 +50,7 @@ internal fun Cards.scheme(env: FerryEnv, content: ReadContent, payload: SchemePa
 internal fun Cards.web(env: FerryEnv, content: ReadContent, payload: WebPayload, origin: Origin): CardBody {
     val context = env.context
     val link = payload.link
-    // A link printed without its scheme belongs to its app by its URL, and is handed over as printed.
+    // A link printed without its scheme belongs to its app by its URL.
     val owner = ActiveFerries.claimant(content)
     val ranked = env.rank(content)
     val notes = buildList {
@@ -68,7 +68,7 @@ internal fun Cards.web(env: FerryEnv, content: ReadContent, payload: WebPayload,
     val browser = CardAction(R.string.open, R.drawable.ic_open_in_new, opens = true) {
         if (Launch.start(it, page)) ActionResult.Handoff else ActionResult.Unavailable
     }
-    val actions = ferryActions(env, ranked, origin, payload.raw) + browser +
-        ferryActions(env, general, origin, payload.raw) + copyAction(payload.raw, payload.sensitiveKind != null) + share(payload.raw)
+    val actions = ferryActions(env, ranked, origin, payload.handoff) + browser +
+        ferryActions(env, general, origin, payload.handoff) + copyAction(payload.raw, payload.sensitiveKind != null) + share(payload.raw)
     return CardBody(body = payload.url, notes = notes, actions = actions)
 }

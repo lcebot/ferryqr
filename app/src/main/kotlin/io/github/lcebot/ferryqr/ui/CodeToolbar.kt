@@ -4,7 +4,6 @@ package io.github.lcebot.ferryqr.ui
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.os.Build
 import androidx.annotation.StringRes
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -31,6 +30,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.lcebot.ferryqr.R
+import io.github.lcebot.ferryqr.dispatch.Launch
 import io.github.lcebot.ferryqr.generate.CodeExport
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -126,9 +126,8 @@ fun CodeToolbar(
             Labeled(R.string.code_copy) {
                 IconButton(
                     onClick = {
-                        // Android 13 and later preview clipboard contents themselves.
-                        val quiet = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-                        export(CodeExport::copy, if (quiet) null else R.string.code_copied, R.string.code_copy_failed)
+                        val done = if (Launch.systemConfirmsCopy) null else R.string.code_copied
+                        export(CodeExport::copy, done, R.string.code_copy_failed)
                     },
                     enabled = code != null,
                     shapes = IconButtonDefaults.shapes(),

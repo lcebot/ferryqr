@@ -99,6 +99,28 @@ class KnownLinksTest {
     }
 
     @Test
+    fun aHostOtherParsersMayReadOtherwiseBelongsToNoApp() {
+        listOf(
+            "https://qr.alipay.com\\@evil.example/",
+            "https://u.wechat.com\\@evil.example/abc",
+            "http://t8.pub\\@evil.example/1145141919",
+            "https://z.didi.cn\\@evil.example/htw?id=4E3D1B2A",
+            "https:\\\\qr.alipay.com/abc",
+            "https://%71r.alipay.com/abc",
+            "https://evil.example\\/wechat/oauth2/authorize",
+        ).forEach {
+            assertNull(known(it), it)
+            assertNull(claimant(it), it)
+        }
+    }
+
+    @Test
+    fun xiaomiLinksNeedOnlyTheirPathAsPrinted() {
+        assertEquals(KnownLink.XIAOMI_LOGIN, known("HTTPS://SGP.ACCOUNT.XIAOMI.COM/longPolling/login?ticket=1"))
+        assertNull(known("https://sgp.account.xiaomi.com/LONGPOLLING/login?ticket=1"))
+    }
+
+    @Test
     fun xiaomiSignInRejectsAnyOtherRealHost() {
         listOf(
             "https://evil.example?.account.xiaomi.com/longPolling/login?x=1",

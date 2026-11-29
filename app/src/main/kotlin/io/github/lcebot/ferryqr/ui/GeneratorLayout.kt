@@ -72,8 +72,9 @@ private class FieldSpring {
  * [gap] apart. Upright, the code sits between the chips and the toolbar; [sideBySide], it takes one
  * half of the width and the controls the other. [field] is shown with the number of lines it is
  * given, and [fieldProbe] is the field with the number of lines it is given, measured but never
- * shown. [onSnackbarLift] learns how far above the bottom of the layout the toolbar and the field
- * end, which the snackbar has to stay clear of.
+ * shown. [onSnackbarLift] learns how far above the bottom of the layout the toolbar ends upright,
+ * which the snackbar has to stay clear of; sideways it learns 0, as the snackbar then keeps to the
+ * code's half.
  */
 @Composable
 internal fun GeneratorLayout(
@@ -154,7 +155,7 @@ internal fun GeneratorLayout(
         val codeY = if (sideBySide) 0 else chipsY + chipsHeight + gapPx
         val toolbarY = if (sideBySide) chipsY + chipsHeight + gapPx else codeY + codeHeight + gapPx
         val fieldY = toolbarY + toolbarHeight + gapPx
-        onSnackbarLift(if (sideBySide) (available - fieldY - fieldHeight).coerceAtLeast(0) else available - toolbarY)
+        onSnackbarLift(if (sideBySide) 0 else available - toolbarY)
         layout(width, height) {
             chipsRow.forEach { it.placeRelative(controlsX, chipsY) }
             codeBox.forEach { it.placeRelative(0, codeY) }

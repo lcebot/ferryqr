@@ -45,6 +45,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import io.github.lcebot.ferryqr.PickCode
 import io.github.lcebot.ferryqr.R
 import io.github.lcebot.ferryqr.dispatch.Origin
 import io.github.lcebot.ferryqr.dispatch.ReadContent
@@ -61,7 +62,7 @@ private const val STAGGER_MS = 70L
  * while [active] does it take taps and the back gesture, so the copy fading out after a pick or a
  * close stays inert. While active it also holds every touch that lands on it, so a tap beside the
  * markers or a pinch never reaches the scanner's controls or the camera's zoom beneath.
- * [contentOf] gives the content of a code read, which its marker describes. By [origin], a camera
+ * Each of [codes] comes with its content, which its marker describes. By [origin], a camera
  * frame fills the screen as the viewfinder did, so its markers stay where they were, and an image of
  * any shape shows whole, so none of its codes is cut off.
  */
@@ -69,11 +70,10 @@ private const val STAGGER_MS = 70L
 fun PickOverlay(
     frame: Bitmap,
     origin: Origin,
-    codes: List<Found>,
+    codes: List<PickCode>,
     alreadyShown: Set<String>,
-    contentOf: (Found.Read) -> ReadContent,
     active: Boolean,
-    onPick: (Found) -> Unit,
+    onPick: (PickCode) -> Unit,
     onClose: () -> Unit,
 ) {
     // How far a back gesture has shrunk the overlay, and apart from it how far it has dimmed it, so
@@ -132,10 +132,10 @@ fun PickOverlay(
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.scrim.copy(alpha = PICKER_SCRIM_ALPHA)))
 
         // Only read codes had markers while the camera ran, so a located one is always fresh.
-        fun Found.wasShown() = this is Found.Read && detection.text in alreadyShown
+        fun PickCode.wasShown() = found is Found.Read && found.detection.text in alreadyShown
         val fresh = codes.filterNot { it.wasShown() }
         codes.forEach { code ->
-            val at = picture.toViewWithin(code.center.x, code.center.y, half)
+            val at = picture.toViewWithin(code.found.center.x, code.found.center.y, half)
             // A code that already had a marker while the camera ran keeps it without popping again;
             // codes that arrived with the frozen frame pop in one after another.
             val wasShown = code.wasShown()
@@ -150,10 +150,9 @@ fun PickOverlay(
                 enter = scaleIn(popSpec),
                 modifier = Modifier.absoluteOffset { IntOffset((at.x - half).roundToInt(), (at.y - half).roundToInt()) },
             ) {
-                val content = remember(code) { (code as? Found.Read)?.let(contentOf) }
                 CodeMarker(
                     R.drawable.ic_arrow_forward,
-                    contentDescription = codeDescription(content),
+                    contentDescription = codeDescription(code.content),
                     // The copy fading out after a pick or a close takes no taps.
                     enabled = active,
                     onClick = { haptics.tap(); onPick(code) },

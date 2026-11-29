@@ -37,9 +37,12 @@ const val MINI_PROGRAM_FORMAT = "WX_CODE"
  */
 data class MiniCode(val center: PointF, val radius: Float, val eyes: List<PointF>) {
 
-    /** The code's content, read from [frame], the image it was located in; null when unreadable. */
-    fun read(frame: LumaImage): Detection? {
-        val code = WxDecoder.decode(frame, eyes.map { CodePoint(it.x.toDouble(), it.y.toDouble()) }) ?: return null
+    /**
+     * The code's content, read from [frame], the image it was located in, by [decoder], which
+     * belongs to the reading thread; null when unreadable.
+     */
+    fun read(frame: LumaImage, decoder: WxDecoder): Detection? {
+        val code = decoder.decode(frame, eyes.map { CodePoint(it.x.toDouble(), it.y.toDouble()) }) ?: return null
         return Detection(code.text, MINI_PROGRAM_FORMAT, code.corners.map { PointF(it.x.toFloat(), it.y.toFloat()) })
     }
 

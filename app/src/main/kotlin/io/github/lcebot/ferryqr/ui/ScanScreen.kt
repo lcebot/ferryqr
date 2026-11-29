@@ -80,7 +80,6 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.github.lcebot.ferryqr.AppSettings
 import io.github.lcebot.ferryqr.Phase
 import io.github.lcebot.ferryqr.R
 import io.github.lcebot.ferryqr.ScanEvent
@@ -337,7 +336,6 @@ fun ScanScreen(vm: ScanViewModel, onOpenHistory: () -> Unit, onOpenGenerator: ()
                     picking.origin,
                     picking.codes,
                     picking.alreadyShown,
-                    picking::contentOf,
                     active = phase == picking,
                     onPick = vm::pick,
                     onClose = vm::closePicker,
@@ -525,7 +523,7 @@ private fun rememberCameraPermission(activity: Activity): CameraPermissionState 
     // but before any refusal, so it keeps the grant button. The refusal is kept across runs of the
     // app, since a prompt refused for good in an earlier run returns at once without showing, and
     // a grant forgets it, since the system may later ask afresh, as when a one-time grant lapses.
-    val refused = remember { AppSettings.of(activity).cameraRefused }
+    val refused = rememberAppSettings().cameraRefused
     fun rationale() = activity.shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)
     fun noteRefusal() {
         if (!refused.value && rationale()) refused.value = true

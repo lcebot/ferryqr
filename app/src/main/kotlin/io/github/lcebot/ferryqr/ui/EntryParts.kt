@@ -51,6 +51,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -212,11 +213,20 @@ internal class EntryMenuState {
 }
 
 /**
+ * Whether an entry is drawn above its neighbours, a row above the rows and a tile above the tiles:
+ * while its swipe holds it apart, and while it is in hand in [session] or gliding into its place,
+ * so its raised shadow falls over what it passes rather than under it.
+ */
+internal fun entryLifted(swipe: EntrySwipe, session: FavoriteDragSession, key: String): Boolean =
+    swipe.engaged || session.isMoving(key)
+
+/**
  * An entry that swipes as a notification does, for a row or a tile, which gives its own [content]
  * and [shape]. Behind the content, what the swipe shows takes the entry's shape, leans as far as
  * [magnet] leans it, and fades as the swipe's backdrop does; the content moves by the swipe's shift
- * and the entry's lean, on whole pixels, and is hidden once its swipe has
- * [vanished][EntrySwipe.vanished]. The entry's [menu] opens where the touch went down, while
+ * and the entry's lean, on whole pixels. Once its swipe holds it [hidden][EntrySwipe.hidden], the
+ * entry keeps its room but is not placed, so it neither shows nor takes a touch, its gestures
+ * included. The entry's [menu] opens where the touch went down, while
  * [menuShown]. [modifier] comes before the swipe's gestures and [gestures] after them, so the
  * entry's own gestures see each touch before the swipe does. [swipeEnabled] is false where the entry
  * takes no swipes.
@@ -237,6 +247,12 @@ internal fun SwipeableEntry(
 ) {
     Box(
         modifier
+            .layout { measurable, constraints ->
+                val placeable = measurable.measure(constraints)
+                // Read as it is placed, so hiding and showing the entry places it again without
+                // measuring or composing it again.
+                layout(placeable.width, placeable.height) { if (!swipe.hidden) placeable.place(0, 0) }
+            }
             .trackTouch { menu.at = it }
             .entrySwipe(swipe, swipeEnabled)
             .then(gestures),
@@ -254,7 +270,6 @@ internal fun SwipeableEntry(
         Box(
             Modifier.graphicsLayer {
                 translationX = onWholePixels(swipe.shift.value.value + magnet.lean.value.value)
-                alpha = if (swipe.vanished) 0f else 1f
             },
         ) {
             content()
@@ -393,7 +408,7 @@ private fun EntryMenu(entry: HistoryEntry, at: () -> Offset, expanded: Boolean, 
         Spacer(Modifier.height(MenuDefaults.GroupSpacing))
         DropdownMenuGroup(shapes = MenuDefaults.groupShape(1, 2)) {
             MenuRow(
-                MenuEntry(R.string.delete, R.drawable.ic_delete) { actions.onDelete(entry) },
+                MenuEntry(R.string.delete, R.drawable.ic_delete) { val _ = actions.onDelete(entry) },
                 MenuDefaults.itemShape(0, 1).shape,
                 onDismiss,
                 destructive = true,
@@ -442,27 +457,63 @@ private fun MenuRow(item: MenuEntry, shape: Shape, onDismiss: () -> Unit, destru
 }
 
 /**
- * [text] with a break allowed between any two characters, or null when it breaks well as it is. Text
- * without spaces, such as a link, a key or an account name, can otherwise break only at the few
- * places a line breaker finds in it, as after a colon or a slash, which leaves a short piece alone on
- * the first line and pushes the rest to the second, where it is cut off. Text with spaces breaks
- * between its words, and Chinese text between any two characters already, keeping its rules for
- * punctuation, so both are left alone.
+ * [text] with a break allowed between neighbouring characters that a line breaker would otherwise
+ * keep together, or null when it breaks well as it is. Text without spaces, such as a link, a key or
+ * an account name, can otherwise break only at the few places a line breaker finds in it, as after a
+ * colon or a slash, which leaves a short piece alone on the first line and pushes the rest to the
+ * second, where it is cut off. The break is allowed only between two characters that are both ASCII
+ * or Latin, Greek or Cyrillic letters, since those make up such text. Chinese, Japanese and Korean
+ * text breaks between characters already, keeping its rules for punctuation and small kana; Thai,
+ * Lao, Khmer and Myanmar break between words found by dictionary; so these, emoji and anything else,
+ * along with every place where one meets the characters above, are left to the system's line
+ * breaker. Text with spaces breaks between its words and is left alone.
  */
 internal fun breakAnywhere(text: String): String? {
     if (text.any { it.isWhitespace() }) return null
-    if (text.codePoints().anyMatch { Character.UnicodeScript.of(it) == Character.UnicodeScript.HAN }) return null
     val characters = BreakIterator.getCharacterInstance().apply { setText(text) }
-    return buildString {
+    var inserted = false
+    val broken = buildString {
         var start = characters.first()
         var end = characters.next()
+        var previousBreakable = false
         while (end != BreakIterator.DONE) {
-            if (start > 0) append(ZERO_WIDTH_SPACE)
+            val breakable = breaksAnywhere(text, start, end)
+            if (previousBreakable && breakable) {
+                append(ZERO_WIDTH_SPACE)
+                inserted = true
+            }
             append(text, start, end)
+            previousBreakable = breakable
             start = end
             end = characters.next()
         }
     }
+    return broken.takeIf { inserted }
 }
+
+/** The scripts whose letters [breakAnywhere] may break between, besides ASCII. */
+private val BREAKABLE_SCRIPTS = setOf(
+    Character.UnicodeScript.LATIN,
+    Character.UnicodeScript.GREEK,
+    Character.UnicodeScript.CYRILLIC,
+)
+
+/**
+ * Whether the character from [start] to [end] of [text], one grapheme cluster, is made only of ASCII,
+ * letters of [BREAKABLE_SCRIPTS] and the combining marks on them, so a break beside it does no harm.
+ */
+private fun breaksAnywhere(text: String, start: Int, end: Int): Boolean =
+    text.substring(start, end).codePoints().allMatch { point ->
+        val script = Character.UnicodeScript.of(point)
+        when {
+            point < 0x80 -> true
+            Character.getType(point).toByte() in COMBINING_MARKS ->
+                script == Character.UnicodeScript.INHERITED || script in BREAKABLE_SCRIPTS
+            else -> Character.isLetter(point) && script in BREAKABLE_SCRIPTS
+        }
+    }
+
+/** The kinds of character that combine with the one before them, as accents do. */
+private val COMBINING_MARKS = setOf(Character.NON_SPACING_MARK, Character.COMBINING_SPACING_MARK, Character.ENCLOSING_MARK)
 
 private const val ZERO_WIDTH_SPACE = '\u200B'

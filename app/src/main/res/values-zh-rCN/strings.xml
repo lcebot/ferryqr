@@ -297,6 +297,7 @@
     <string name="code_tap_shrink_switch">点击缩小，长按切换码制</string>
     <string name="code_tap_close">点击关闭</string>
     <string name="code_change_format">切换码制</string>
+    <string name="code_view_full_screen">全屏查看</string>
 
     <string name="action_generate">生成二维码</string>
     <string name="generate_title">生成二维码</string>

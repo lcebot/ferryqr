@@ -155,7 +155,7 @@ fun CodeOverlay(
     brighten: Boolean,
     source: Rect?,
     onDismiss: () -> Unit,
-    long: Boolean = true,
+    long: Boolean,
 ) {
     Dialog(
         onDismissRequest = onDismiss,
@@ -253,9 +253,12 @@ fun CodeOverlay(
                         val to = target
                         if (from == null || to == null || to.width <= 0f) return@graphicsLayer
                         val p = growth.value
-                        val start = from.width / to.width
-                        scaleX = lerp(start, 1f, p)
-                        scaleY = lerp(start, 1f, p)
+                        val startX = from.width / to.width
+                        // A long code is stretched to the window's shape anyway, so it grows from the
+                        // source's own shape; any other keeps its shape all the way.
+                        val startY = if (long && to.height > 0f) from.height / to.height else startX
+                        scaleX = lerp(startX, 1f, p)
+                        scaleY = lerp(startY, 1f, p)
                         translationX = lerp(from.center.x - to.center.x, 0f, p)
                         translationY = lerp(from.center.y - to.center.y, 0f, p)
                     }

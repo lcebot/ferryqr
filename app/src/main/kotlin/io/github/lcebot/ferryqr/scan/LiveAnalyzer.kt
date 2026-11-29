@@ -41,8 +41,17 @@ private const val MINI_CONFIRMATIONS = 2
 /** Looks further apart than this do not count as agreeing. */
 private const val MINI_KEEP_MS = 1500L
 
-/** A code the user moved on from is ignored until it has been out of view this long. */
+/** A code the user moved on from is ignored until it has been out of view this long while frames were read. */
 private const val MUTE_KEEP_MS = 1500L
+
+/**
+ * Frames further apart than this belong to separate stretches of reading, as when the camera stalled
+ * between them. It is longer than the slowest frame takes to read, so reading never splits a stretch.
+ */
+private const val READING_GAP_MS = 1000L
+
+/** No stretch of reading is open. */
+private const val NO_STRETCH = -1L
 
 /**
  * What [LiveAnalyzer] reports from the analysis thread, for the scanner to take up on the main
@@ -110,7 +119,8 @@ class CameraOutcome(val texts: Set<String>, val miniCode: Boolean)
  * read with zxing-cpp alone, so a code in view as the scanner opens is not held up by the loading.
  *
  * Codes the user moved on from are muted: they are dropped as soon as they are read, before anything
- * costly runs on them, until they have left the view.
+ * costly runs on them, until they have left the view. Only time spent reading frames counts toward
+ * that, so a code that stays in view while the scanner is stopped is still muted when it reads again.
  *
  * Whether it reads at all is the scanner's [command], read once per frame. Each stretch of reading
  * is a generation of its own, which starts from nothing, so nothing gathered before the scanner
@@ -306,13 +316,26 @@ class LiveAnalyzer(
         }
     }
 
-    /** The codes the user moved on from, and an unread mini program code if one was, until they leave the view. */
+    /**
+     * The codes the user moved on from, and an unread mini program code if one was, until they leave
+     * the view. How long they have been out of it is summed over stretches of frames read: a stretch
+     * opens on the first frame read after none were, and closes when reading stops or frames stop
+     * arriving, so time the scanner spends stopped never counts.
+     */
     private class Mutes {
         /** The outcome muted last, which a generation that carries it again leaves as it is. */
         private var applied: CameraOutcome? = null
 
         private var texts: Set<String> = emptySet()
-        private var seenAt = 0L
+
+        /** How long nothing muted was seen in the stretches closed since it was seen last. */
+        private var absent = 0L
+
+        /** When the open stretch began, or since when within it nothing muted was seen; [NO_STRETCH] with none open. */
+        private var since = NO_STRETCH
+
+        /** When the last frame was read. */
+        private var lastReadAt = 0L
 
         /** Whether an unread mini program code is muted. */
         var miniCode = false
@@ -321,32 +344,54 @@ class LiveAnalyzer(
         /** Where each muted code was read last, so the regions there are not read again. */
         private val readAt = HashMap<String, RectF>()
 
-        /** Mutes [outcome] in place of what was muted, as seen at [now], unless it was muted already. */
-        fun mute(outcome: CameraOutcome, now: Long) {
+        /**
+         * Mutes [outcome] in place of what was muted, as just seen, unless it was muted already, in
+         * which case the time it has been out of view so far still counts.
+         */
+        fun mute(outcome: CameraOutcome) {
             if (outcome === applied) return
             applied = outcome
             texts = outcome.texts
             miniCode = outcome.miniCode
-            seenAt = now
+            absent = 0L
             readAt.clear()
+        }
+
+        /** A frame is read at [now], which opens a stretch unless one is open and the last frame was close by. */
+        fun reading(now: Long) {
+            if (since != NO_STRETCH && now - lastReadAt > READING_GAP_MS) pause()
+            if (since == NO_STRETCH) since = now
+            lastReadAt = now
+        }
+
+        /** Reading stops, which closes the open stretch at the last frame read. */
+        fun pause() {
+            if (since == NO_STRETCH) return
+            absent += lastReadAt - since
+            since = NO_STRETCH
         }
 
         /** Whether [read] is muted, in which case it counts as seen at [now]. */
         fun holds(read: Detection, now: Long): Boolean {
             if (read.text !in texts) return false
-            seenAt = now
+            seen(now)
             readAt[read.text] = read.bounds
             return true
         }
 
         /** The muted mini program code was located again at [now]. */
-        fun miniCodeSeen(now: Long) {
-            seenAt = now
+        fun miniCodeSeen(now: Long) = seen(now)
+
+        private fun seen(now: Long) {
+            absent = 0L
+            since = now
         }
 
-        /** Lets everything go once nothing muted has been seen for [MUTE_KEEP_MS]. */
+        /** Lets everything go once nothing muted has been seen for [MUTE_KEEP_MS] of reading, up to [now]. */
         fun expire(now: Long) {
-            if ((texts.isNotEmpty() || miniCode) && now - seenAt > MUTE_KEEP_MS) reset()
+            if (texts.isEmpty() && !miniCode) return
+            val open = if (since == NO_STRETCH) 0L else now - since
+            if (absent + open > MUTE_KEEP_MS) reset()
         }
 
         fun places(): List<RectF> = readAt.values.toList()
@@ -429,7 +474,10 @@ class LiveAnalyzer(
      */
     private fun follow(command: Command): Boolean {
         val next = when (command) {
-            Command.Hold -> return false
+            Command.Hold -> {
+                mutes.pause()
+                return false
+            }
             is Command.Read -> command.generation
             is Command.Reset -> command.generation
         }
@@ -439,8 +487,11 @@ class LiveAnalyzer(
             // The scanner let go of the sighting as it stopped reading.
             sighted = false
             startOver()
-            if (command is Command.Read) mutes.mute(command.mutes, SystemClock.elapsedRealtime()) else mutes.reset()
+            // The generation before stopped reading at its last frame, whether or not it was held.
+            mutes.pause()
+            if (command is Command.Read) mutes.mute(command.mutes) else mutes.reset()
         }
+        if (reported) mutes.pause()
         return !reported
     }
 
@@ -470,6 +521,7 @@ class LiveAnalyzer(
             return
         }
         val now = SystemClock.elapsedRealtime()
+        mutes.reading(now)
 
         // zxing-cpp positions are in the upright frame, so everything downstream works in that frame too.
         val frame = UprightFrame(image, uprightBuffer, wechat.isReady)

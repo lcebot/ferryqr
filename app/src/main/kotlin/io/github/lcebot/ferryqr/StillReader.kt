@@ -39,20 +39,13 @@ sealed interface StillScan {
      * The codes found in [frame]: those read, joined by the mini program codes only located, so a
      * chooser offers every code.
      */
-    class Codes(val codes: List<StillCode>, val frame: FrozenFrame) : StillScan {
+    class Codes(val codes: List<PickCode>, val frame: FrozenFrame) : StillScan {
         /** The content of the code read when it is the only one found, which then needs no choosing. */
-        val sole: ReadContent? get() = codes.singleOrNull()?.takeIf { it.found is Found.Read }?.content
+        val sole: ReadContent? get() = codes.singleOrNull()?.content
 
         override fun release() = frame.release()
     }
 }
-
-/**
- * A code [found] in a still image, with its [content] read once when it was read; a mini program
- * code only located has none. A page that lets the image go keeps the pictures it shows of the code
- * with it: the [crop] of a code only located, for WeChat, and a [thumbnail] for its chooser.
- */
-class StillCode(val found: Found, val content: ReadContent?, val thumbnail: Bitmap? = null, val crop: Bitmap? = null)
 
 /**
  * Reads still images with the decoders the whole process shares, for the scanner's gallery button
@@ -85,10 +78,7 @@ class StillReader(context: Context) {
     private fun scanOf(image: Bitmap): StillScan {
         val codes = codesIn(image, zxing, wechat)
         if (codes.any { it is Found.Read }) {
-            val read = codes.map { found ->
-                StillCode(found, (found as? Found.Read)?.detection?.let { ReadContent.of(it.text, it.format) })
-            }
-            return StillScan.Codes(read, FrozenFrame(image))
+            return StillScan.Codes(codes.map(PickCode::of), FrozenFrame(image))
         }
         // With nothing read, every code found is a located mini program code.
         val crop = (codes.firstOrNull() as? Found.Located)?.crop(image)

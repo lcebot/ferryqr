@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.PopupProperties
 import io.github.lcebot.ferryqr.R
+import io.github.lcebot.ferryqr.content.WebPayload
 import io.github.lcebot.ferryqr.dispatch.ActiveFerries
 import io.github.lcebot.ferryqr.dispatch.ActiveFerry
 import io.github.lcebot.ferryqr.dispatch.CardAction
@@ -136,14 +137,17 @@ internal data class ToolbarSlot(val app: NamedFerry<Ferry>, val placement: AppPl
  * wide. Typed text has no code for a scanner, and only installed apps are offered, so an app either
  * opens the text or needs the module. One that needs it could only open its scanner on nothing, so
  * its action is blocked: its button looks disabled but still explains why when tapped. Each action
- * hands over the text as it is when tapped.
+ * hands over the text as it is when tapped, a link as a scanned one is handed.
  */
 @Composable
 internal fun rememberToolbarApps(field: TextFieldState, room: Dp): List<ToolbarSlot> {
     val context = LocalContext.current
     val facts = appFacts()
     fun <F : Ferry> named(env: FerryEnv, ferry: F): NamedFerry<F>? =
-        Cards.targetAction(env, ferry, Origin.TYPED) { ferry.open(it, field.text.toString()) }?.let { NamedFerry(ferry, it) }
+        Cards.targetAction(env, ferry, Origin.TYPED) {
+            val text = field.text.toString()
+            ferry.open(it, (ReadContent.transient(text, "").payload as? WebPayload)?.handoff ?: text)
+        }?.let { NamedFerry(ferry, it) }
     // Every installed app FerryQR reaches its own way, each given a place of its own in the toolbar
     // so it can fade in and out there. Asking the package manager is a call into another process, so
     // it stays off the main thread, and the apps are named there too, as every app offered is,

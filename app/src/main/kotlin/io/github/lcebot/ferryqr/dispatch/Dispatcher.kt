@@ -95,11 +95,11 @@ object Dispatcher {
     fun autoLaunch(activity: Activity, routing: Routing): Boolean = routing.launches && when (val payload = routing.content.payload) {
         // A link that several apps besides the browsers open goes to the system, which asks which
         // to use, unless it belongs to a general app.
-        is WebPayload -> ferry(activity, payload, routing) {
+        is WebPayload -> ferry(activity, payload.handoff, routing) {
             ActiveFerries.claimant(routing.content)?.general != true && Launch.nonBrowser(it, payload.url)
         }
         // The system also takes an app link that several apps open, or an intent URI's fallback page.
-        is SchemePayload -> ferry(activity, payload, routing) { Launch.scheme(it, payload.uri, payload.scheme) }
+        is SchemePayload -> ferry(activity, payload.raw, routing) { Launch.scheme(it, payload.uri, payload.scheme) }
         // [plan] lets these through only with the one app that takes them.
         is FidoPayload, is EsimPayload -> routing.apps.firstOrNull()?.let { Launch.start(activity, it.intent) } == true
         is DppPayload -> Launch.dpp(activity, payload.raw)
@@ -116,13 +116,13 @@ object Dispatcher {
     }
 
     /**
-     * Hands [payload] to the first of the [routing]'s apps, in the order [Ferries.rank] gives, that
+     * Hands [text] to the first of the [routing]'s apps, in the order [Ferries.rank] gives, that
      * opens it. Only then does [system] get it, for the cases no one app stands for, and last an app
      * that would only open its scanner, which [toOwner] limits to a code the camera still sees.
      */
-    private fun ferry(activity: Activity, payload: Payload, routing: Routing, system: (Activity) -> Boolean): Boolean =
-        routing.ranked.any { (ferry, reach) -> reach == Reach.Opens && ferry.open(activity, payload.raw) } || system(activity) ||
-            routing.ranked.any { (ferry, reach) -> reach != Reach.Opens && toOwner(activity, reach) { ferry.open(it, payload.raw) } }
+    private fun ferry(activity: Activity, text: String, routing: Routing, system: (Activity) -> Boolean): Boolean =
+        routing.ranked.any { (ferry, reach) -> reach == Reach.Opens && ferry.open(activity, text) } || system(activity) ||
+            routing.ranked.any { (ferry, reach) -> reach != Reach.Opens && toOwner(activity, reach) { ferry.open(it, text) } }
 
     /**
      * Hands a code through [open] to the app it belongs to, as from a real scan, by how that app

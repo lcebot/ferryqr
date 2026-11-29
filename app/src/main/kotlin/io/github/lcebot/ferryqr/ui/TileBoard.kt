@@ -97,12 +97,12 @@ internal class TileRecord(var entry: HistoryEntry, visible: Boolean, val swipe: 
 
     /**
      * How the tile is drawn among the others, from how far it has come into view and what its swipe
-     * holds, while it is [visible] in its place or in hand and while it is [moving], in hand or
-     * gliding into its place.
+     * holds, while it is [visible] in its place or in hand, raised as [entryLifted] raises a row
+     * while it moves in [session] or its swipe holds it apart.
      */
-    fun drawing(visible: Boolean, moving: Boolean): TileDrawing = when {
-        swipe.vanished || (!visible && show.alpha.value == 0f) -> TileDrawing.Hidden
-        moving || swipe.engaged -> TileDrawing.Lifted
+    fun drawing(visible: Boolean, session: FavoriteDragSession): TileDrawing = when {
+        swipe.hidden || (!visible && show.alpha.value == 0f) -> TileDrawing.Hidden
+        entryLifted(swipe, session, key) -> TileDrawing.Lifted
         visible -> TileDrawing.Resting
         else -> TileDrawing.Leaving
     }
@@ -346,7 +346,7 @@ internal class TileBoard(private val list: MagneticList, private val session: Fa
                 val tile = tiles[i]
                 val record = tile.record
                 val visible = tileVisible(record.key, tile.gone, session, arrangement, rowsShown)
-                val drawing = record.drawing(visible, session.isMoving(record.key))
+                val drawing = record.drawing(visible, session)
                 if (drawing == TileDrawing.Hidden) return@forEachIndexed
                 if (!tile.gone) record.lastRect = Rect(at, Size(placeable.width.toFloat(), placeable.height.toFloat()))
                 val y = at.y.roundToInt()

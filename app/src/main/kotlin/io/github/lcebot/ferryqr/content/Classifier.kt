@@ -118,6 +118,8 @@ object Classifier {
             ip = ipv6 || endsInNumber(host),
             userInfo = at >= 0,
             exact = link.substring(0, end) == origin && link.getOrNull(end) != '\\',
+            ambiguous = link.substring(scheme.length + 1, start) != "//" || link.getOrNull(end) == '\\' ||
+                !ipv6 && host != written.lowercase(),
         )
     }
 

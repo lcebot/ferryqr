@@ -118,11 +118,11 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
     // a list item's, so all three arrive together. Rows, tiles, Back and Done all read it as they
     // let go, so what is remembered once still settles on the theme's latest spring.
     val settle by rememberUpdatedState(MaterialTheme.motionScheme.defaultSpatialSpec<Rect>())
-    val listDrag = remember(listState, favoriteDrag, haptics, historyItems) {
-        ListDragLayout(listState, favoriteDrag, haptics, historyItems) { settle }
+    val listDrag = remember(listState, favoriteDrag, historyItems) {
+        ListDragLayout(listState, favoriteDrag, historyItems) { settle }
     }
-    // An entry that stops being a favorite has no row to reorder, so what its row did goes with it.
-    LaunchedEffect(listDrag, favoritesByKey) { listDrag.keepDrags(favoritesByKey.keys) }
+    // An entry that stops being a favorite has no row to reorder, so what picked its row up goes with it.
+    LaunchedEffect(listDrag, favoritesByKey) { listDrag.keepGrips(favoritesByKey.keys) }
     // The count and the clear button are small parts of the bar, while what shows below it is the
     // whole page.
     val barFade = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
@@ -316,8 +316,11 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
                                 // composition as it moves and changes its look on its own motion.
                                 is HistoryItem.Row -> {
                                     val entry = item.entry
-                                    val flyingBack = magnetic.departures.presenceOf(entry.text) == Presence.Returning
-                                    val moving = animateRow(itemsMove, flyingBack)
+                                    // Taken up here rather than in the row, so the row's placement
+                                    // reads how it shows as its tile's does.
+                                    val swipe = remember { magnetic.departures.swipeFor(entry.text) }
+                                    val presence = magnetic.departures.presenceOf(entry.text)
+                                    val moving = animateRow(itemsMove, swipe.showsAtOnce(presence))
                                     val favorite = item.favorite
                                     EntryRow(
                                         entry = entry,
@@ -327,10 +330,12 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
                                         count = item.count,
                                         list = magnetic,
                                         actions = actions,
+                                        session = favoriteDrag,
+                                        swipe = swipe,
                                         modifier = if (favorite) listDrag.rowModifier(entry.text, item.index, item.count, moving) else moving,
                                         reordering = favorite && favoriteDrag.active,
                                         lifted = favorite && listDrag.isLifted(entry.text),
-                                        drag = if (favorite) listDrag.dragOf(entry.text) else null,
+                                        grip = if (favorite) listDrag.gripOf(entry.text) else null,
                                     )
                                 }
                             }
@@ -381,19 +386,20 @@ private fun HistoryCount(count: Int, fade: FiniteAnimationSpec<Float>) {
 
 /**
  * Rows and headers fade in and out and slide to their new places with the theme's motion while
- * they [move]; otherwise they take their places at once. A row [flyingBack] into its place, brought
- * back by undo after it was swiped away, is in view as it comes rather than fading in.
+ * they [move]; otherwise they take their places at once. A row that [showsAtOnce], as its swipe
+ * tells, such as one flying back into its place once undo brought it back, is in view as it comes
+ * rather than fading in.
  *
  * An item that stops moving loses the whole modifier rather than only its placement spec: the list
  * carries a slide under way on with the spec it started with, and ends it only for an item left
  * with no motion at all, which also ends any fading in under way.
  */
 @Composable
-private fun LazyItemScope.animateRow(move: Boolean, flyingBack: Boolean = false): Modifier = if (!move) {
+private fun LazyItemScope.animateRow(move: Boolean, showsAtOnce: Boolean = false): Modifier = if (!move) {
     Modifier
 } else {
     Modifier.animateItem(
-        fadeInSpec = if (flyingBack) null else MaterialTheme.motionScheme.defaultEffectsSpec(),
+        fadeInSpec = if (showsAtOnce) null else MaterialTheme.motionScheme.defaultEffectsSpec(),
         placementSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
         fadeOutSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
     )

@@ -27,7 +27,9 @@ internal sealed interface Strategy {
     /**
      * The scanner's result object is built with the content in place of what its decoder read. A
      * small placeholder code is shown to the camera so the decoder builds one at all. The argument
-     * fields are indices into [params], the constructor's parameter types. Pictures, and text when
+     * fields are indices into [params], the parameter types of the constructor whose arguments are
+     * known; any other constructor only has the placeholder among its String arguments replaced.
+     * Without the known constructor, text goes through the camera. Pictures, and text when
      * the camera feed is asked for, are shown to the camera as they are.
      */
     data class ReplaceResult(

@@ -55,8 +55,9 @@ internal object Intents {
         if (scheme != "intent") return link(uri)
         // Besides URISyntaxException, the parser lets the number parsing of typed extras and flags
         // throw as it is, so a crafted code can make it throw nearly anything; all of it is unreadable.
+        // The parser knows the scheme only in lower case, and reads any other spelling as a plain link.
         val intent = try {
-            Intent.parseUri(uri, Intent.URI_INTENT_SCHEME)
+            Intent.parseUri(scheme + uri.substring(scheme.length), Intent.URI_INTENT_SCHEME)
         } catch (e: Exception) {
             return null
         }

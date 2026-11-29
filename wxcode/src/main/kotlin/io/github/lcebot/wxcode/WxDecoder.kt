@@ -21,11 +21,17 @@ class WxCode internal constructor(
         }
 }
 
-/** Reads mini program codes whose three eyes were located in an image. */
-object WxDecoder {
+/** Codes smaller than this, as eye circumradius in pixels, have cells too small to read. */
+private const val MIN_RADIUS = 16.0
 
-    /** Codes smaller than this, as eye circumradius in pixels, have cells too small to read. */
-    private const val MIN_RADIUS = 16.0
+/**
+ * Reads mini program codes whose three eyes were located in an image. A decoder keeps its working
+ * room from one read to the next, since a code that fails to read is tried again on every frame,
+ * so it reads on one thread at a time; each thread that reads codes owns a decoder of its own.
+ */
+class WxDecoder {
+    private val badgeFinder = Badge()
+    private val search = Search()
 
     /**
      * Reads the code whose eyes are at [eyes], in any order, or returns null. The eyes fix the
@@ -38,15 +44,16 @@ object WxDecoder {
         val ordered = orderEyes(eyes)
         val affine = Homography.throughEyes(ordered, 0.0, 0.0)
         if (affine.circumradius < MIN_RADIUS) return null
-        val search = Search(image, affine.circumradius)
+        val sampler = Sampler(image)
+        val radius = affine.circumradius
 
-        val badge = Badge.locate(image, affine)
+        val badge = badgeFinder.locate(image, affine)
         val fourPoint = badge?.let { Homography.through(WxStyle.eyes + WxStyle.badge, ordered.toList() + it) }
-        if (fourPoint != null) search.run(listOf(fourPoint), NEAR, strict = true)?.let { return it }
-        search.run(listOf(affine), WIDE, strict = true)?.let { return it }
-        search.run(PERSPECTIVES.map { (p, q) -> Homography.throughEyes(ordered, p, q) }, TIGHT, strict = true)
+        if (fourPoint != null) search.run(sampler, radius, listOf(fourPoint), NEAR, strict = true)?.let { return it }
+        search.run(sampler, radius, listOf(affine), WIDE, strict = true)?.let { return it }
+        search.run(sampler, radius, PERSPECTIVES.map { (p, q) -> Homography.throughEyes(ordered, p, q) }, TIGHT, strict = true)
             ?.let { return it }
-        return search.run(listOf(affine), NEAR, strict = false)
+        return search.run(sampler, radius, listOf(affine), NEAR, strict = false)
     }
 
     /**
@@ -116,16 +123,18 @@ private val FLAT_CODEWORDS: Set<Int> = listOf(0, (1 shl 18) - 1)
  * centre and passes over a wide range of geometries whose outer rings no longer read. So the order
  * is geometric. Every base's own geometry goes first, then the nearest adjustments, and bases in
  * their given order, which for perspectives is growing tilt.
+ *
+ * Its buffers are kept by the [WxDecoder] that owns it, from one read to the next.
  */
-private class Search(image: LumaImage, private val radius: Double) {
-    private val sampler = Sampler(image)
+private class Search {
     private val ring = FloatArray(SECTORS)
     private val ringCells = IntArray(SECTORS)
     private val grid = FloatArray(SECTORS * RINGS)
     private val cells = IntArray(SECTORS)
     private val scratch = FloatArray(SECTORS)
 
-    fun run(bases: List<Homography>, neighbourhood: Neighbourhood, strict: Boolean): WxCode? {
+    /** One pass over [bases] through [sampler], for a code whose eyes' circumradius is [radius]. */
+    fun run(sampler: Sampler, radius: Double, bases: List<Homography>, neighbourhood: Neighbourhood, strict: Boolean): WxCode? {
         val step = CENTRE_STEP * radius
         var attempts = 0
         // Adjustment by adjustment, every base taking each one before the next is tried.

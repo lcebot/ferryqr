@@ -7,10 +7,19 @@ sealed interface Payload {
 
 /** An http or https link, read once into [link] as a browser reads it. */
 data class WebPayload(override val raw: String, val link: WebUrl) : Payload {
-    /** The link as a browser opens it, which the card shows and every app is handed. */
+    /** The link as a browser opens it, which the card shows and the browser and every intent are handed. */
     val url: String get() = link.url
 
     val host: String get() = link.host
+
+    /**
+     * The text an app is handed for the link: [url], so the app reads the host the card shows,
+     * whatever parser it reads links with. A link printed without its scheme is handed as printed,
+     * since the apps such a link goes to take it in place of their own scanner's reading of the code,
+     * which is the printed text; such a link holds nothing but a host name before its path, so every
+     * parser reads the same host in it.
+     */
+    val handoff: String get() = if (raw.startsWith(link.scheme + ":", ignoreCase = true)) url else raw
 }
 
 /**
@@ -21,7 +30,11 @@ data class WebPayload(override val raw: String, val link: WebUrl) : Payload {
  *
  * [userInfo] says whether a user name came before the host, which [url] leaves out, and [exact]
  * whether the link was written with its scheme and host just as [url] begins, which an app that
- * recognises its links by their exact beginning looks for.
+ * recognises its links by their exact beginning looks for. [ambiguous] says whether a parser that
+ * reads links by the URI standard rather than as browsers do, such as Android's Uri or
+ * java.net.URL, may read another host from the link as written: a backslash among the slashes
+ * after the scheme or ending the host, slashes other than two after the scheme, or a host that
+ * percent escapes or a number written in another form disguise.
  */
 data class WebUrl(
     val scheme: String,
@@ -33,6 +46,7 @@ data class WebUrl(
     val ip: Boolean,
     val userInfo: Boolean,
     val exact: Boolean,
+    val ambiguous: Boolean,
 ) {
     /** What follows the host and port: the path, then any query and fragment. */
     val tail: String = path + query?.let { "?$it" }.orEmpty() + fragment?.let { "#$it" }.orEmpty()

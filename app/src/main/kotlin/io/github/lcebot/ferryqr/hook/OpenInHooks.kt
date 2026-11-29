@@ -361,6 +361,9 @@ private class FinishWithResult(
  * Builds the scanner's result object with the content in place of what its decoder read. The
  * decoder only builds one once it reads a code, so a small placeholder code is shown to its camera
  * through [FrameFeed], and every result made from that placeholder carries the content instead.
+ * Every constructor of the result class is hooked, so a result built through another overload than
+ * the known one carries the content too rather than the placeholder; only the known one has its
+ * other arguments mapped, as only its meaning is known.
  *
  * Pictures, and text while the camera feed is asked for, are shown to the camera as they are. Text
  * also goes that way when the result class is missing from this version of the app.
@@ -376,7 +379,7 @@ private class ReplaceResult(
     @Volatile
     private var armed: Armed? = null
 
-    /** Whether the result constructor is hooked; text is shown to the camera when it is not. */
+    /** Whether the known result constructor is hooked; text is shown to the camera when it is not. */
     private val replaces: Boolean
 
     init {
@@ -384,9 +387,25 @@ private class ReplaceResult(
         CameraHooks.install(xposed)
         replaces = try {
             val type = Class.forName(strategy.className, false, classLoader)
-            val ctor = type.getDeclaredConstructor(*strategy.params.map { classOf(it, classLoader) }.toTypedArray())
-            xposed.around(ctor, "$pkg:result") { chain -> replace(chain) }
-            true
+            val known = strategy.params.map { classOf(it, classLoader) }.toTypedArray()
+            var hookedKnown = false
+            for ((i, ctor) in type.declaredConstructors.withIndex()) {
+                val params = ctor.parameterTypes
+                val isKnown = params.contentEquals(known)
+                // Only a String argument can carry the placeholder, and the known constructor takes
+                // it as its text. Worked out here, so a result built while nothing is armed costs
+                // the app no more than a read.
+                val strings = if (isKnown) {
+                    intArrayOf(strategy.textArg)
+                } else {
+                    params.indices.filter { params[it] == String::class.java }.toIntArray()
+                }
+                if (strings.isEmpty()) continue
+                xposed.around(ctor, "$pkg:result:$i") { chain -> replace(chain, strings, isKnown) }
+                hookedKnown = hookedKnown || isKnown
+            }
+            if (!hookedKnown) HookLog.w("result constructor of $pkg not found, text goes through the camera")
+            hookedKnown
         } catch (t: Throwable) {
             HookLog.w("result of $pkg cannot be replaced, text goes through the camera", t)
             false
@@ -411,21 +430,37 @@ private class ReplaceResult(
         return FrameFeed.arm(placeholder, null)
     }
 
-    private fun replace(chain: XposedInterface.Chain): Any? {
+    /**
+     * Builds a result through a constructor whose String arguments are at [strings], with the content
+     * in place of the placeholder; a [known] constructor also gets the content's bytes, charset and type.
+     */
+    private fun replace(chain: XposedInterface.Chain, strings: IntArray, known: Boolean): Any? {
         val a = armed ?: return chain.proceed()
-        if (chain.getArg(strategy.textArg) != a.placeholder) return chain.proceed()
+        var at = -1
+        for (i in strings) {
+            val arg: Any? = chain.getArg(i)
+            // A known constructor reached from another overload already finds the content in place of
+            // the placeholder, and still takes the content's bytes, charset and type.
+            if (arg == a.placeholder || known && arg == a.text) {
+                at = i
+                break
+            }
+        }
+        if (at < 0) return chain.proceed()
         if (SystemClock.uptimeMillis() > a.until) {
             armed = null
             return chain.proceed()
         }
         // While the placeholder is fed the decoder may read it several times; each result is replaced.
         val args = chain.args.toTypedArray()
-        args[strategy.textArg] = a.text
-        args[strategy.dataArg] = a.data.copyOf()
-        args[strategy.charsetArg] = Charsets.UTF_8.name()
-        a.type?.let {
-            args[strategy.typeIdArg] = it.id
-            args[strategy.typeNameArg] = it.name
+        args[at] = a.text
+        if (known) {
+            args[strategy.dataArg] = a.data.copyOf()
+            args[strategy.charsetArg] = Charsets.UTF_8.name()
+            a.type?.let {
+                args[strategy.typeIdArg] = it.id
+                args[strategy.typeNameArg] = it.name
+            }
         }
         return chain.proceed(args)
     }

@@ -66,14 +66,13 @@ private const val CELL_SAMPLES = 16
  * and [releaseTapFocus] on any of them and on the main thread; the other methods run on the main
  * thread.
  */
-class FocusController {
+class FocusController(private val target: CameraTarget) {
+    init {
+        // A tapped focus and the pace of focusing belong to the camera they were asked of.
+        target.onChange(::clearState)
+    }
 
-    @Volatile
-    var camera: Camera? = null
-        set(value) {
-            field = value
-            clearState()
-        }
+    private val camera: Camera? get() = target.camera
 
     @Volatile
     private var lastFocusAt = 0L

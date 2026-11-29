@@ -27,7 +27,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.consumeWindowInsets
-import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.ime
@@ -36,6 +35,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
@@ -56,7 +56,6 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -69,14 +68,12 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Shape
@@ -84,10 +81,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -109,7 +104,6 @@ import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.github.lcebot.ferryqr.AppSettings
 import io.github.lcebot.ferryqr.LongCodeEnlarge
 import io.github.lcebot.ferryqr.R
 import io.github.lcebot.ferryqr.dispatch.CardAction
@@ -132,17 +126,20 @@ private val PAGE_PADDING = 16.dp
 /** The space between format chips. */
 private val CHIP_GAP = 8.dp
 
+/** How far the preview's frame keeps the code's white card inside it. */
+private val PREVIEW_INSET = 12.dp
+
 @Composable
 fun GeneratorScreen(onBack: () -> Unit) {
-    val context = LocalContext.current
     val activity = LocalActivity.current
     val haptics = rememberHaptics()
     val snackbar = remember { SnackbarHostState() }
     // Handing the text to an app is followed as a result card's actions are, though the page stays.
     val results = rememberActionResultHandler(snackbar)
     val onAction: (CardAction) -> Unit = { action -> activity?.let { results.run(it, action) } }
-    val settings = remember { AppSettings.of(context) }
+    val settings = rememberAppSettings()
     val state = rememberGeneratorState(settings)
+    val enlarge by settings.longCodeEnlarge.flow.collectAsStateWithLifecycle()
     var picking by remember { mutableStateOf(false) }
     val openAfterKeyboard = rememberOpenAfterKeyboard()
     val openPicker = { openAfterKeyboard { picking = true } }
@@ -181,22 +178,10 @@ fun GeneratorScreen(onBack: () -> Unit) {
     // field takes at the current font size.
     val probeState = remember { TextFieldState() }
 
-    // How far the snackbar rises above the bottom of the page so it stays clear of the toolbar and
-    // the text field. The layout below works out how far above its own bottom they end as it places
-    // them, and its bottom sits the page's margin above the snackbar's, so the margin is added; the
-    // snackbar's own padding then keeps it apart from them.
+    // How far the snackbar rises above the bottom of the layout so it stays clear of the toolbar,
+    // which the layout works out as it places it; the snackbar's own padding then keeps it apart.
     val snackbarLift = remember { mutableIntStateOf(0) }
-    val bottomMargin = with(LocalDensity.current) { PAGE_PADDING.roundToPx() }
     Scaffold(
-        // The scaffold lifts the snackbar only above the system bars, and the keyboard would cover it.
-        snackbarHost = {
-            SnackbarHost(
-                snackbar,
-                Modifier
-                    .windowInsetsPadding(WindowInsets.ime.exclude(ScaffoldDefaults.contentWindowInsets))
-                    .offset { IntOffset(0, -snackbarLift.intValue) },
-            )
-        },
         topBar = {
             // The page never scrolls, so a collapsing app bar would only take space away from the code.
             TopAppBar(
@@ -220,7 +205,9 @@ fun GeneratorScreen(onBack: () -> Unit) {
             // Turned sideways, the screen has too little height for the code above the controls, so the
             // code takes one half of the width, as tall as the screen lets it be, and the controls the other.
             val sideBySide = maxWidth > maxHeight
+            // The width of the controls, and sideways also of the code beside them.
             val toolbarRoom = if (sideBySide) (maxWidth - GAP) / 2 else maxWidth
+            val fieldError = unfitMessage(state.unfit, state.made?.type ?: state.type)
             GeneratorLayout(
                 sideBySide = sideBySide,
                 gap = GAP,
@@ -229,13 +216,13 @@ fun GeneratorScreen(onBack: () -> Unit) {
                 chips = {
                     FormatChips(state, edgeStart = if (sideBySide) 0.dp else PAGE_PADDING, edgeEnd = PAGE_PADDING, onMore = openPicker)
                 },
-                code = { GeneratorCodeArea(state, settings, onChangeFormat = openPicker) },
+                code = { GeneratorCodeArea(state, enlarge, onChangeFormat = openPicker) },
                 toolbar = { GeneratorToolbar(state, toolbarRoom, onAction, results::message) },
                 field = { lines ->
                     GeneratorField(
                         state = state.field,
                         lines = lines,
-                        error = unfitMessage(state.unfit, state.made?.type ?: state.type),
+                        error = fieldError,
                         trailing = if (clearPlace) clearArriving else null,
                     )
                 },
@@ -243,12 +230,24 @@ fun GeneratorScreen(onBack: () -> Unit) {
                     GeneratorField(
                         state = probeState,
                         lines = lines,
-                        error = unfitMessage(state.unfit, state.made?.type ?: state.type),
+                        error = fieldError,
                         trailing = if (clearPlace) clearButton else null,
                     )
                 },
-                onSnackbarLift = { snackbarLift.intValue = it + bottomMargin },
+                onSnackbarLift = { snackbarLift.intValue = it },
                 modifier = Modifier.fillMaxSize(),
+            )
+            // Over the page rather than in the scaffold's slot, so it can keep to the code's half when
+            // the code is beside the controls: that half has nothing along its bottom edge, while the
+            // controls end in the text field there. Upright, it rises above the toolbar. The keyboard
+            // would cover it, so it rises with the keyboard too.
+            SnackbarHost(
+                snackbar,
+                Modifier
+                    .align(if (sideBySide) Alignment.BottomStart else Alignment.BottomCenter)
+                    .then(if (sideBySide) Modifier.width(toolbarRoom) else Modifier)
+                    .windowInsetsPadding(WindowInsets.ime)
+                    .offset { IntOffset(0, -snackbarLift.intValue) },
             )
         }
     }
@@ -400,38 +399,19 @@ private fun FormatChips(state: GeneratorState, edgeStart: Dp, edgeEnd: Dp, onMor
 }
 
 /**
- * The code made from the text, or why there is none, with the hint under it. A tap opens the code
- * over the whole window, as large as the window lets it be, and a long press offers another format
- * through [onChangeFormat], as on a result card.
+ * The code made from the text, or why there is none, with the hint under it, in the slot a result
+ * card's code takes too. A tap opens the code over the whole window, as large as the window lets it
+ * be, and a long press offers another format through [onChangeFormat], as on a result card; with too
+ * little room, as with the keyboard up, a button stands in for the code. [enlarge] is how the
+ * settings show a long code.
  */
 @Composable
-private fun GeneratorCodeArea(state: GeneratorState, settings: AppSettings, onChangeFormat: () -> Unit) {
-    val haptics = rememberHaptics()
-    val enlarge by settings.longCodeEnlarge.flow.collectAsStateWithLifecycle()
-    val brighten by settings.fullBrightness.flow.collectAsStateWithLifecycle()
-    var enlarged by rememberSaveable { mutableStateOf(false) }
-    var codeBounds by remember { mutableStateOf<Rect?>(null) }
+private fun GeneratorCodeArea(state: GeneratorState, enlarge: LongCodeEnlarge, onChangeFormat: () -> Unit) {
     val codeFade = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
     val codeShape = MaterialTheme.shapes.large
-    val tapLabel = stringResource(R.string.code_enlarge)
-    val longPressLabel = stringResource(R.string.code_change_format)
     val drawing = state.made?.drawing
     // The format of the code shown, which the format chosen may have moved on from.
     val long = drawing?.type?.long == true
-    if (enlarged && drawing != null) {
-        CodeOverlay(drawing.base, brighten, codeBounds, onDismiss = { enlarged = false }, long = long)
-    }
-    val taps = if (drawing == null) {
-        Modifier
-    } else {
-        Modifier.codeTaps(
-            shape = codeShape,
-            tapLabel = tapLabel,
-            onTap = { haptics.tap(); enlarged = true },
-            onLongPress = onChangeFormat,
-            longPressLabel = longPressLabel,
-        )
-    }
     val look = when {
         drawing == null || !long -> CodeLook.SQUARE
         enlarge == LongCodeEnlarge.TILT -> CodeLook.TILTED
@@ -449,66 +429,84 @@ private fun GeneratorCodeArea(state: GeneratorState, settings: AppSettings, onCh
         label = "hint-place",
     )
     val hintAlpha by animateFloatAsState(if (drawing != null) 1f else 0f, codeFade, label = "code-hint")
-    Layout(
-        content = {
-            // A code drawn another way crossfades into the new one; drawn the same way, it is simply
-            // drawn again.
-            AnimatedContent(
-                targetState = ShownCode(look, drawing),
-                contentKey = { it.look },
-                transitionSpec = { fadeIn(codeFade) togetherWith fadeOut(codeFade) },
-                contentAlignment = Alignment.Center,
-                modifier = Modifier.fillMaxSize(),
-                label = "code",
-            ) { shown ->
-                // What the enlarged code grows out of and returns to: the white card that takes the
-                // taps, or the tilted code itself, which has none.
-                val bounds = Modifier.onGloballyPositioned { codeBounds = it.boundsInWindow() }
-                val code = shown.drawing
-                val placeholder = if (state.unfit != null) R.string.generate_empty_unfit else R.string.generate_empty
-                // The transition hands its content the area's exact size; inside a box the square
-                // preview is free to be smaller, as large as the shorter side.
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    when {
-                        // The code turns with its area as the keyboard resizes it.
-                        shown.look == CodeLook.TILTED && code != null -> BoxWithConstraints(bounds.fillMaxSize()) {
-                            TiltedCode(code.base, DpSize(maxWidth, maxHeight), codeShape, Modifier.fillMaxSize(), taps)
+    // Kept from the hint's last measure, so the room left for the code is known while the button
+    // stands in for both.
+    var hintHeight by remember { mutableIntStateOf(0) }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val hintRoom = with(LocalDensity.current) { hintHeight.toDp() }
+        // The code's white card sits inside the preview's frame.
+        val side = minOf(maxWidth, maxHeight - CODE_HINT_GAP - hintRoom) - PREVIEW_INSET * 2
+        CodeSlot(
+            code = drawing?.base,
+            long = long,
+            side = side,
+            shape = codeShape,
+            tapLabel = stringResource(R.string.code_enlarge),
+            onChangeFormat = onChangeFormat,
+            modifier = Modifier.fillMaxSize(),
+        ) { taps, place ->
+            Layout(
+                content = {
+                    // A code drawn another way crossfades into the new one; drawn the same way, it is
+                    // simply drawn again.
+                    AnimatedContent(
+                        targetState = ShownCode(look, drawing),
+                        contentKey = { it.look },
+                        transitionSpec = { fadeIn(codeFade) togetherWith fadeOut(codeFade) },
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier.fillMaxSize(),
+                        label = "code",
+                    ) { shown ->
+                        val code = shown.drawing
+                        val placeholder = if (state.unfit != null) R.string.generate_empty_unfit else R.string.generate_empty
+                        // The transition hands its content the area's exact size; inside a box the
+                        // square preview is free to be smaller, as large as the shorter side.
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            // What the full-window code grows out of and returns to: the white card
+                            // that takes the taps, or the tilted code itself, which has none.
+                            when {
+                                // The code turns with its area as the keyboard resizes it.
+                                shown.look == CodeLook.TILTED && code != null -> BoxWithConstraints(place.fillMaxSize()) {
+                                    TiltedCode(code.base, DpSize(maxWidth, maxHeight), codeShape, Modifier.fillMaxSize(), taps)
+                                }
+                                shown.look == CodeLook.STRETCHED && code != null ->
+                                    CodePreview(code, placeholder, codeShape, taps, Modifier.fillMaxSize(), card = place, stretched = true)
+                                else -> CodePreview(
+                                    code,
+                                    placeholder,
+                                    codeShape,
+                                    taps,
+                                    Modifier.aspectRatio(1f, matchHeightConstraintsFirst = true),
+                                    card = place,
+                                )
+                            }
                         }
-                        shown.look == CodeLook.STRETCHED && code != null ->
-                            CodePreview(code, placeholder, codeShape, taps, Modifier.fillMaxSize(), card = bounds, stretched = true)
-                        else -> CodePreview(
-                            code,
-                            placeholder,
-                            codeShape,
-                            taps,
-                            Modifier.aspectRatio(1f, matchHeightConstraintsFirst = true),
-                            card = bounds,
-                        )
                     }
+                    // There is nothing to tap without a code, so the hint shows and is read only with one.
+                    CodeHint(
+                        R.string.code_tap_enlarge_switch,
+                        Modifier
+                            .onSizeChanged { hintHeight = it.height }
+                            .graphicsLayer { alpha = hintAlpha }
+                            .then(if (drawing == null) Modifier.clearAndSetSemantics {} else Modifier),
+                    )
+                },
+            ) { measurables, constraints ->
+                val width = constraints.maxWidth
+                val height = constraints.maxHeight
+                val gap = CODE_HINT_GAP.roundToPx()
+                val hint = measurables[1].measure(Constraints(maxWidth = width))
+                val codeHeight = (height - gap - hint.height).coerceAtLeast(0)
+                val code = measurables[0].measure(Constraints.fixed(width, codeHeight))
+                // The square sits in the middle of the area, so the hint under it leaves as much room
+                // below as the square leaves above, and the two stay centred together.
+                val square = minOf(width, codeHeight)
+                val hintY = lerp((codeHeight + square) / 2, codeHeight, filling.coerceIn(0f, 1f)) + gap
+                layout(width, height) {
+                    code.place(0, 0)
+                    hint.place((width - hint.width) / 2, hintY)
                 }
             }
-            // There is nothing to tap without a code, so the hint shows and is read only with one.
-            CodeHint(
-                R.string.code_tap_enlarge_switch,
-                Modifier
-                    .graphicsLayer { alpha = hintAlpha }
-                    .then(if (drawing == null) Modifier.clearAndSetSemantics {} else Modifier),
-            )
-        },
-    ) { measurables, constraints ->
-        val width = constraints.maxWidth
-        val height = constraints.maxHeight
-        val gap = CODE_HINT_GAP.roundToPx()
-        val hint = measurables[1].measure(Constraints(maxWidth = width))
-        val codeHeight = (height - gap - hint.height).coerceAtLeast(0)
-        val code = measurables[0].measure(Constraints.fixed(width, codeHeight))
-        // The square sits in the middle of the area, so the hint under it leaves as much room below
-        // as the square leaves above, and the two stay centred together.
-        val square = minOf(width, codeHeight)
-        val hintY = lerp((codeHeight + square) / 2, codeHeight, filling.coerceIn(0f, 1f)) + gap
-        layout(width, height) {
-            code.place(0, 0)
-            hint.place((width - hint.width) / 2, hintY)
         }
     }
 }
@@ -634,7 +632,7 @@ private fun CodePreview(
         FormatCrossfade(
             targetState = code to placeholder,
             contentKey = { (shown, words) -> shown?.type ?: words },
-            modifier = Modifier.fillMaxSize().padding(12.dp),
+            modifier = Modifier.fillMaxSize().padding(PREVIEW_INSET),
             label = "code-preview",
         ) { (shown, words) ->
             val code = shown?.base

@@ -15,15 +15,15 @@ import io.github.lcebot.ferryqr.dispatch.ReadContent
 import io.github.lcebot.ferryqr.dispatch.Routing
 import io.github.lcebot.ferryqr.history.HistoryStore
 import io.github.lcebot.ferryqr.scan.CameraOutcome
+import io.github.lcebot.ferryqr.scan.CameraStatus
 import io.github.lcebot.ferryqr.scan.Detection
 import io.github.lcebot.ferryqr.scan.Engines
 import io.github.lcebot.ferryqr.scan.Found
 import io.github.lcebot.ferryqr.scan.FrozenFrame
 import io.github.lcebot.ferryqr.scan.LiveAnalyzer
 import io.github.lcebot.ferryqr.scan.LiveReport
+import io.github.lcebot.ferryqr.scan.ScannerCamera
 import io.github.lcebot.ferryqr.scan.Sighting
-import io.github.lcebot.ferryqr.ui.CameraStatus
-import io.github.lcebot.ferryqr.ui.ScannerCamera
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -34,6 +34,18 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
+ * A code [found] in a camera frame or an image, offered to pick from, with its [content] read off the
+ * main thread before the picker opens; a mini program code only located has none.
+ */
+class PickCode(val found: Found, val content: ReadContent?) {
+    companion object {
+        /** [found] with its content read, which takes parsing, so call it off the main thread. */
+        fun of(found: Found): PickCode =
+            PickCode(found, (found as? Found.Read)?.detection?.let { ReadContent.of(it.text, it.format) })
+    }
+}
+
+/**
  * Where the scanner is with the codes it found. The confirmation that plays on a live scan's code is
  * not part of it but [ScanViewModel.confirmation], since it only shows on screen.
  */
@@ -41,22 +53,13 @@ sealed interface Phase {
     data object Scanning : Phase
     data object Decoding : Phase
 
-    /**
-     * [alreadyShown] holds codes whose markers were on screen before the frame froze. [contents]
-     * holds, by [Found.key], the content of the codes read off the main thread before the picker
-     * opened, as for an image; a live scan hands over none.
-     */
+    /** [alreadyShown] holds codes whose markers were on screen before the frame froze. */
     data class Picking(
         val frame: FrozenFrame,
-        val codes: List<Found>,
+        val codes: List<PickCode>,
         val alreadyShown: Set<String> = emptySet(),
         val origin: Origin = Origin.CAMERA,
-        val contents: Map<Any, ReadContent> = emptyMap(),
-    ) : Phase {
-        /** The content of [code], as read before the picker opened, or read here when it was not. */
-        fun contentOf(code: Found.Read): ReadContent =
-            contents[code.key] ?: ReadContent.of(code.detection.text, code.detection.format)
-    }
+    ) : Phase
 
     /** A code is on its way: to the app it belongs to, or to its card. */
     data object Routing : Phase
@@ -167,14 +170,17 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
      * The analyzer's reports, taken up in order on the main thread, which alone changes the phase
      * and the confirmation. Unlimited, so no report that holds a frame is turned away unreleased.
      */
-    private val reports = Channel<LiveReport>(Channel.UNLIMITED)
+    private val reports = Channel<Taken>(Channel.UNLIMITED)
+
+    /** A report on its way to the main thread, with [picks], the codes of several to pick from, read on the way. */
+    private class Taken(val report: LiveReport, val picks: List<PickCode>)
 
     internal val camera = ScannerCamera(Engines.zxing, wechat) { report(it) }
 
     init {
         warmUp()
         viewModelScope.launch {
-            for (report in reports) take(report)
+            for (taken in reports) take(taken)
         }
         // The camera's picture decides with the phase whether frames are read: none is read until
         // it shows, so the camera a reset lets go of never reports the codes the reset forgets, and
@@ -195,9 +201,14 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.Default) { wechat.warmUp() }
     }
 
-    /** Sent from the analysis thread; a report turned away once the scanner is gone lets go of its frame. */
+    /**
+     * Sent from the analysis thread, where the content of several codes to pick from is read, so the
+     * picker opens on the main thread without parsing anything. A report turned away once the scanner
+     * is gone lets go of its frame.
+     */
     private fun report(report: LiveReport) {
-        if (reports.trySend(report).isFailure) report.release()
+        val picks = (report as? LiveReport.Several)?.codes?.map(PickCode::of).orEmpty()
+        if (reports.trySend(Taken(report, picks)).isFailure) report.release()
     }
 
     /**
@@ -226,7 +237,8 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
      * Takes up a report of the generation being read. One read before the scanner moved on, to a
      * result, a reset, a gallery image, the picker or a stopped camera, is let go.
      */
-    private fun take(report: LiveReport) {
+    private fun take(taken: Taken) {
+        val report = taken.report
         if (report.generation != generation) {
             report.release()
             return
@@ -244,7 +256,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
                     report.codes.filterIsInstance<Found.Read>().mapTo(HashSet()) { it.detection.text },
                     miniCode = report.codes.any { it is Found.Located },
                 )
-                move(Phase.Picking(FrozenFrame(report.frame), report.codes, report.alreadyShown))
+                move(Phase.Picking(FrozenFrame(report.frame), taken.picks, report.alreadyShown))
             }
             is LiveReport.LocatedMini -> {
                 cameraOutcome = CameraOutcome(emptySet(), miniCode = true)
@@ -266,16 +278,16 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** A tap on a picker already leaving, after a pick or a close, goes nowhere. */
-    fun pick(code: Found) {
+    fun pick(code: PickCode) {
         val picking = _phase.value as? Phase.Picking ?: return
-        when (code) {
-            is Found.Read -> route(picking.contentOf(code), picking.origin)
-            // A mini program code that could not be read is offered to WeChat as its picture.
-            is Found.Located -> {
-                val crop = code.crop(picking.frame.bitmap)
-                if (crop != null) showMiniCode(crop, picking.origin) else resume()
-            }
+        val content = code.content
+        if (content != null) {
+            route(content, picking.origin)
+            return
         }
+        // A mini program code that could not be read is offered to WeChat as its picture.
+        val crop = (code.found as? Found.Located)?.crop(picking.frame.bitmap)
+        if (crop != null) showMiniCode(crop, picking.origin) else resume()
     }
 
     /** Back to scanning from the picker, unless the picker is already leaving after a pick. */
@@ -441,8 +453,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
                         scan.release()
                         route(sole, Origin.IMAGE)
                     } else {
-                        val contents = scan.codes.mapNotNull { code -> code.content?.let { code.found.key to it } }.toMap()
-                        move(Phase.Picking(scan.frame, scan.codes.map { it.found }, origin = Origin.IMAGE, contents = contents))
+                        move(Phase.Picking(scan.frame, scan.codes, origin = Origin.IMAGE))
                     }
                 }
             }
@@ -455,7 +466,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         // Nothing takes up reports any longer: those waiting let go of their frames here, and those
         // the analyzer still sends are turned away and let go as they come.
         reports.close()
-        generateSequence { reports.tryReceive().getOrNull() }.forEach { it.release() }
+        generateSequence { reports.tryReceive().getOrNull() }.forEach { it.report.release() }
         camera.close()
     }
 }

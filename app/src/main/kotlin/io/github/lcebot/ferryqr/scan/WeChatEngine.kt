@@ -186,7 +186,7 @@ class WeChatEngine(context: Context) {
             if (fresh.isEmpty()) return Survey(emptyList(), emptyList(), regions)
             frame?.minisTried?.addAll(fresh)
             val luma = frame?.luma() ?: gray.toLuma(scratch)
-            val read = fresh.associateWith { it.read(luma) }
+            val read = fresh.associateWith { it.read(luma, scratch.decoder) }
             Survey(read.values.filterNotNull(), read.filterValues { it == null }.keys.toList(), regions)
         } catch (t: Throwable) {
             Survey.NONE
@@ -208,7 +208,7 @@ class WeChatEngine(context: Context) {
             val code = MiniCodeCheck.inRegion(gray, region, frame.buffer) ?: return null
             if (frame.tried(code)) return Relocated(code, null)
             frame.minisTried += code
-            Relocated(code, code.read(frame.luma()))
+            Relocated(code, code.read(frame.luma(), frame.buffer.decoder))
         } catch (t: Throwable) {
             null
         }

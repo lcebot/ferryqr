@@ -20,7 +20,8 @@ internal enum class Numbering { NONE, AS_PRINTED, HEX }
  *
  * Web links are matched by the host [WebUrl] reads, as the browser opens them, so no pattern says
  * where a host ends; each pattern only reads what follows the host, or for an app's own scheme,
- * what follows the colon.
+ * what follows the colon. Apps are handed the link as [WebPayload.handoff] gives it, so the app
+ * reads the same host.
  */
 internal enum class KnownLink(
     private val forms: List<LinkForm>,
@@ -53,8 +54,8 @@ internal enum class KnownLink(
     WECHAT_WEB_LOGIN(web(HTTPS, hosts("login.weixin.qq.com"), "/l/.*"), OpenInApps.WECHAT, R.string.title_wechat_web_login),
     WECHAT_SIGN_IN(web(HTTPS, hosts("open.weixin.qq.com"), "/connect/confirm.*"), OpenInApps.WECHAT, R.string.title_wechat_sign_in),
     // Sign-in pages of other sites carry WeChat's sign-in path somewhere after the host. A link with
-    // a user name before its host is not one of them, as it fits no web form, since a name there
-    // only serves to disguise the host.
+    // a user name before its host, or one whose host another parser may read otherwise, is not one
+    // of them, as it fits no web form.
     WECHAT_OAUTH(carrying("wechat/oauth2"), OpenInApps.WECHAT, R.string.title_wechat_sign_in),
     // A mini program code that carries a plain link.
     WECHAT_MINI_PROGRAM(web(WEB, hosts("mp.weixin.qq.com"), "/a/.*"), OpenInApps.WECHAT, R.string.title_wechat_mini_program),
@@ -86,13 +87,14 @@ internal enum class KnownLink(
     MEITUAN_OTHER(web(WEB, domains("meituan.com", "meituan.net", "mobike.com")), OpenInApps.MEITUAN, R.string.app_meituan),
 
     // Xiaomi apps reached through private intents that no generic link resolution can find. Sign-in
-    // codes come from the regional hosts of Xiaomi's account service, such as c3 or sgp.
+    // codes come from the regional hosts of Xiaomi's account service, such as c3 or sgp. The apps are
+    // handed the link as it opens, so only what follows the host has to be written as they print it.
     XIAOMI_LOGIN(
-        web(HTTPS, under("account.xiaomi.com"), "/longPolling/login\\?.*", exact = true),
+        web(HTTPS, under("account.xiaomi.com"), "/longPolling/login\\?.*", caseSensitive = true),
         Xiaomi.ACCOUNT, R.string.title_xiaomi_login,
     ),
     MI_HOME_DEVICE(
-        web(HTTPS, hosts("home.mi.com"), "/do/home\\.html\\?(?:f=xz|f=fnetsuoiea|a=).*", exact = true),
+        web(HTTPS, hosts("home.mi.com"), "/do/home\\.html\\?(?:f=xz|f=fnetsuoiea|a=).*", caseSensitive = true),
         Xiaomi.MI_HOME, R.string.title_mi_home_device,
     ),
     ;
@@ -127,14 +129,16 @@ internal sealed interface LinkForm {
 
 /**
  * Web links with one of [schemes] on [hosts] whose [tail][WebUrl.tail] matches [rest]. An [exact]
- * form, one its app recognises by its exact beginning, takes only a link written with its scheme and
- * host just as it opens.
+ * form, one its app's scanner recognises by its exact beginning, takes only a link written with its
+ * scheme and host just as it opens, since without the module the code is left to that scanner to
+ * read again as printed.
  */
 private class WebForm(val schemes: Set<String>, val hosts: Hosts, val rest: Regex, val exact: Boolean) : LinkForm {
     override fun match(payload: Payload): MatchResult? {
         val url = (payload as? WebPayload)?.link ?: return null
-        // A user name before the host is in no form an app prints, and only serves to disguise the host.
-        if (url.scheme !in schemes || url.userInfo || !hosts.accept(url) || exact && !url.exact) return null
+        // A user name before the host, or a host that another parser may read otherwise, is in no form
+        // an app prints, and only serves to disguise the host.
+        if (url.scheme !in schemes || url.userInfo || url.ambiguous || !hosts.accept(url) || exact && !url.exact) return null
         return rest.matchEntire(url.tail)
     }
 }
@@ -173,11 +177,17 @@ private val HTTP = setOf("http")
 private val DIDI_HOSTS = arrayOf("z.didi.cn", "dc.tt")
 
 /**
- * [exact] keeps a form that its app recognises by exact prefix, case included, so its pattern is
- * matched case included too.
+ * [exact] keeps a form that its app's scanner recognises by exact prefix, case included, so its
+ * pattern is matched case included too; [caseSensitive] alone does that for a form whose app reads
+ * what follows the host case included.
  */
-private fun web(schemes: Set<String>, hosts: Hosts, rest: String = ".*", exact: Boolean = false): List<LinkForm> =
-    listOf(WebForm(schemes, hosts, pattern(rest, caseSensitive = exact), exact))
+private fun web(
+    schemes: Set<String>,
+    hosts: Hosts,
+    rest: String = ".*",
+    exact: Boolean = false,
+    caseSensitive: Boolean = exact,
+): List<LinkForm> = listOf(WebForm(schemes, hosts, pattern(rest, caseSensitive), exact))
 
 private fun app(vararg schemes: String, rest: String = ".*"): List<LinkForm> =
     listOf(AppForm(schemes.toSet(), pattern(rest, caseSensitive = false)))

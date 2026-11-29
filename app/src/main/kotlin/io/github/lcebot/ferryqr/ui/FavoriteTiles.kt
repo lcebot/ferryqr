@@ -3,7 +3,6 @@
 package io.github.lcebot.ferryqr.ui
 
 import androidx.compose.animation.core.FiniteAnimationSpec
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
@@ -22,17 +21,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.toRect
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
@@ -169,17 +165,15 @@ private fun TileSlot(
     onLift: () -> Unit,
 ) {
     val tile = record.key
-    val haptics = rememberHaptics()
-    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val density = LocalDensity.current
     val detachAt = with(density) { DETACH_AT.toPx() }
     val motion = MaterialTheme.motionScheme
     val showSpec = motion.defaultEffectsSpec<Float>()
     val growSpec = motion.defaultSpatialSpec<Float>()
     val laidOut by rememberUpdatedState(arrangement)
-    val lift by rememberUpdatedState(onLift)
+    val settle by rememberUpdatedState(settleSpec)
+    val grip = remember(tile, session, board) { FavoriteGrip(tile, session, board, alongList = false) { settle() } }
     val visible = tileVisible(tile, gone, session, arrangement, rowsShown)
-    val active by rememberUpdatedState(visible)
     val magnet = rememberMagnet(list, tile, detachAt, NEAR_TILE_SHARE) { pull -> board.relation(pull, tile, laidOut) }
     val swipe = rememberEntrySwipe(
         entry = entry,
@@ -194,18 +188,19 @@ private fun TileSlot(
         swipe = record.swipe,
     )
     val presence = list.departures.presenceOf(tile)
-    val vanished = swipe.vanished
-    LaunchedEffect(visible, gone, presence, vanished) {
+    val hidden = swipe.hidden
+    LaunchedEffect(visible, gone, presence, hidden) {
         when {
+            // One swiped away has left the screen, and its swipe hides it once what it showed
+            // behind it has faded. Deleted, it waits there while undoing can bring it back; taken
+            // out of the favorites, it goes.
+            gone && swipe.acting && presence != Presence.Returning ->
+                if (hidden && presence == Presence.Normal) board.forget(record)
             // Brought back by undo, it flies back into its place in its turn, in view at once rather
             // than fading in, as is one still flying off. Its place in a folded row is hidden, so
             // there it stays out of sight rather than flying in below the favorites, over the rows
             // under them.
-            presence == Presence.Returning || (!gone && swipe.acting) -> record.show.snap(visible)
-            // One swiped away has left the screen, and its swipe hides it once what it showed
-            // behind it has faded. Deleted, it waits there while undoing can bring it back; taken
-            // out of the favorites, it goes.
-            swipe.acting -> if (vanished && presence == Presence.Normal) board.forget(record)
+            swipe.showsAtOnce(presence) -> record.show.snap(visible)
             else -> {
                 record.show.show(visible, showSpec, growSpec)
                 if (gone) board.forget(record)
@@ -216,9 +211,6 @@ private fun TileSlot(
     val corners = if (spot != null && !gone) arrangement.cornersOf(spot, rowsShown) else ALL_INNER
     val shape = rememberSegmentShape(corners, magnet)
     val menu = remember { EntryMenuState() }
-    // A long press that lifts the tile is not also a tap when the finger lifts without moving, and
-    // only the touch that lifted it drags it and sets it down; each new touch starts unmarked.
-    val longPressed = remember { booleanArrayOf(false) }
     val moreLabel = stringResource(R.string.entry_more)
     val earlier = stringResource(R.string.favorite_move_earlier)
     val later = stringResource(R.string.favorite_move_later)
@@ -234,33 +226,18 @@ private fun TileSlot(
             scaleX = record.show.scale.value
             scaleY = record.show.scale.value
         },
-        swipeEnabled = visible && !session.busy,
-        gestures = Modifier
-            .trackTouch { longPressed[0] = false }
-            .pointerInput(tile, rtl) {
-                detectDragGesturesAfterLongPress(
-                    onDragStart = { offset ->
-                        val grab = if (rtl) Offset(size.width - offset.x, offset.y) else offset
-                        // While another tile is lifted, a second finger lifts none.
-                        if (active && !list.held && session.pickUp(tile, board, grab)) {
-                            longPressed[0] = true
-                            haptics.longPress()
-                            lift()
-                            menu.expanded = true
-                        }
-                    },
-                    onDrag = { change, amount ->
-                        change.consume()
-                        if (longPressed[0]) {
-                            val wasMoved = session.moved
-                            session.drag(if (rtl) Offset(-amount.x, amount.y) else amount, viewConfiguration.touchSlop)
-                            if (!wasMoved && session.moved) menu.expanded = false
-                        }
-                    },
-                    onDragEnd = { if (longPressed[0]) session.drop(tile, settleSpec()) },
-                    onDragCancel = { if (longPressed[0]) session.drop(tile, settleSpec()) },
-                )
+        swipeEnabled = visible && session.canSwipe(),
+        // Only a tile in view is picked up; lifted, it opens its menu, which dragging it closes.
+        gestures = Modifier.favoritePickUp(
+            grip.takeIf { visible },
+            list,
+            afterLongPress = true,
+            onLifted = {
+                onLift()
+                menu.expanded = true
             },
+            onDragged = { menu.expanded = false },
+        ),
         menuShown = !gone,
     ) {
         FavoriteTile(
@@ -270,8 +247,10 @@ private fun TileSlot(
             lifted = session.hand == tile,
             raised = swipe.engaged,
             onClick = {
-                // While another tile is lifted, a second finger's tap opens nothing.
-                if (!longPressed[0] && active && !list.held && session.hand == null) actions.onOpen(entry)
+                // While a tile is in hand, a tap opens nothing, neither a second finger's nor the
+                // lifting of the finger that picked this one up without moving it, which the tile
+                // sees before its pick-up sets it down.
+                if (visible && !list.held && session.hand == null) actions.onOpen(entry)
             },
             // Without a finger to drag with, the order changes a tile at a time.
             modifier = Modifier.semantics {

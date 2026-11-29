@@ -1,16 +1,10 @@
 package io.github.lcebot.ferryqr.history
 
-import android.app.Application
 import android.content.Context
-import android.os.LocaleList
 import android.util.AtomicFile
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.ProcessLifecycleOwner
 import io.github.lcebot.ferryqr.AppSettings
-import io.github.lcebot.ferryqr.content.Kind
 import io.github.lcebot.ferryqr.dispatch.ContentNames
 import io.github.lcebot.ferryqr.dispatch.ReadContent
-import io.github.lcebot.ferryqr.configurationChanges
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.OutputStream
@@ -24,8 +18,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -125,6 +117,7 @@ class HistoryStore private constructor(private val context: Context) {
 
     private val file = AtomicFile(File(context.filesDir, "history.json"))
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    /** Orders the changes to [_entries] and to [pending], so each applies to the one before it. */
     private val lock = Any()
 
     /** Changes made before the file was read, applied once it is. Guarded by [lock]. */
@@ -132,27 +125,6 @@ class HistoryStore private constructor(private val context: Context) {
 
     /** Asks the writer to save the latest entries; requests made while it writes merge into one. */
     private val saves = Channel<Unit>(Channel.CONFLATED)
-
-    /**
-     * Whether what the shortcuts show or carry changed since they were last brought in line, as
-     * [shortcutView] tells, or a change of language, of the colours their icons are drawn in, or of
-     * the settings for sensitive kinds makes it. Guarded by [lock].
-     */
-    private var shortcutsStale = false
-
-    /**
-     * Whether the system refused the shortcuts when they were last brought in line, so the app's
-     * next coming to the foreground tries once more. Guarded by [lock].
-     */
-    private var shortcutsRefused = false
-
-    /** The languages the shortcuts were last labelled in, null until the system first takes them. */
-    @Volatile
-    private var shortcutLanguages: LocaleList? = null
-
-    /** The colours the shortcuts' icons were last drawn in, null until the system first takes them. */
-    @Volatile
-    private var shortcutColors: Pair<Int, Int>? = null
 
     private val _entries = MutableStateFlow<List<HistoryEntry>?>(null)
 
@@ -186,118 +158,22 @@ class HistoryStore private constructor(private val context: Context) {
             // for the rest of the process nothing is written over it, and the shortcuts stay as they
             // were with it. The entries still change in memory, so the app keeps working meanwhile.
             if (!read.writable) return@launch
-            // Shortcuts outlive the process, so they are brought in line with the file once it is read.
-            syncShortcuts(_entries.value.orEmpty())
-            // The entries last written. A pass asked for only to bring the shortcuts in line, as a
-            // change of language asks for one, finds them unchanged and writes nothing.
+            scope.launch { ShortcutSync(context, entries).run() }
+            // The entries last written, so a request that finds them unchanged writes nothing.
             var written: List<HistoryEntry>? = null
             for (request in saves) {
-                // The flag is taken together with the entries it was raised for, so a favorites change
-                // made while this pass writes keeps its flag for the next pass, which saves its entries.
-                val (snapshot, stale) = synchronized(lock) { _entries.value to shortcutsStale.also { shortcutsStale = false } }
-                if (snapshot == null) continue
-                if (snapshot !== written) {
-                    written = snapshot
-                    // One failed write leaves the next to try again, rather than ending saving for good.
-                    try {
-                        save(snapshot)
-                    } catch (e: Exception) {
-                        // The entries stay in memory, and the next change writes them all again.
-                    }
-                }
-                if (stale) syncShortcuts(snapshot)
-            }
-        }
-        // Unnamed shortcuts are labelled with titles in the app's language, and their icons are drawn
-        // in the system's accent colours, which follow the wallpaper, so a new language or new colours
-        // bring them in line again. Before they are first made there is nothing to make again, since
-        // that first time takes the language and colours of the moment.
-        scope.launch {
-            (context as Application).configurationChanges().collect { configuration ->
-                val labelled = shortcutLanguages
-                val drawn = shortcutColors
-                if (
-                    (labelled != null && configuration.locales != labelled) ||
-                    (drawn != null && FavoriteShortcuts.iconColors(context) != drawn)
-                ) {
-                    markShortcutsStale()
+                val snapshot = _entries.value ?: continue
+                if (snapshot === written) continue
+                written = snapshot
+                // One failed write leaves the next to try again, rather than ending saving for good.
+                try {
+                    save(snapshot)
+                } catch (e: Exception) {
+                    // The entries stay in memory, and the next change writes them all again.
                 }
             }
         }
-        // Each shortcut carries its entry in the saved form, which depends on whether the settings
-        // keep the entry's kind, so a change to any of them brings the shortcuts in line again, and a
-        // pinned shortcut carries the text itself only while its kind is kept.
-        scope.launch {
-            AppSettings.of(context).kept.drop(1).collect { markShortcutsStale() }
-        }
-        // A launcher that refuses the shortcuts may well refuse them again, and each try costs binder
-        // calls and drawing icons on the writer, so a refusal waits for the app's next coming to the
-        // foreground, when the system also lifts its rate limit, rather than for the next save. A
-        // change to what the shortcuts show still brings them in line at once.
-        scope.launch {
-            ProcessLifecycleOwner.get().lifecycle.currentStateFlow
-                .map { it.isAtLeast(Lifecycle.State.STARTED) }
-                .distinctUntilChanged()
-                .filter { it }
-                .collect {
-                    val refused = synchronized(lock) { shortcutsRefused.also { shortcutsRefused = false } }
-                    if (refused) markShortcutsStale()
-                }
-        }
     }
-
-    /** Asks the writer to bring the shortcuts in line, though the entries may be unchanged. */
-    private fun markShortcutsStale() {
-        synchronized(lock) { shortcutsStale = true }
-        saves.trySend(Unit)
-    }
-
-    /**
-     * Brings the shortcuts in line with [entries]. Shortcuts the launcher refuses leave the history
-     * and its saving untouched. The languages and colours they were made in count as applied only
-     * once the system takes every change: it refuses changes from an app it rate-limits, as it may
-     * one in the background, where a new language or wallpaper usually finds it. Refused, they are
-     * tried again when the app next comes to the foreground.
-     */
-    private fun syncShortcuts(entries: List<HistoryEntry>) {
-        val languages = context.resources.configuration.locales
-        val colors = FavoriteShortcuts.iconColors(context)
-        val applied = try {
-            FavoriteShortcuts.update(context, favoritesOf(entries))
-        } catch (e: Exception) {
-            false
-        }
-        if (applied) {
-            shortcutLanguages = languages
-            shortcutColors = colors
-        }
-        synchronized(lock) { shortcutsRefused = !applied }
-    }
-
-    /**
-     * What the app shortcuts show of [entries], which brings them in line only when it changes: the
-     * shortcut favorites in their order, each by its content, short title and kind, and every
-     * favorite by what names it, which decides the pinned shortcuts that stay enabled and how they
-     * are labelled. When a favorite was made or how the favorites around the shortcuts are ordered
-     * changes nothing shown, so neither counts.
-     */
-    private fun shortcutView(entries: List<HistoryEntry>): ShortcutView {
-        val favorites = favoritesOf(entries)
-        return ShortcutView(
-            shortcuts = favorites.filter { it.shortcut }.take(FavoriteShortcuts.MAX).map { entry ->
-                val names = entry.content.names(context, entry.label)
-                ShortcutFace(entry.text, names.shortTitle, names.kind)
-            },
-            favorites = favorites.mapTo(HashSet()) { FavoriteName(it.text, it.format, it.label) },
-        )
-    }
-
-    private data class ShortcutFace(val text: String, val shortTitle: String, val kind: Kind)
-
-    /** A favorite's content and its name, from which a pinned shortcut's title and kind follow. */
-    private data class FavoriteName(val text: String, val format: String, val label: String?)
-
-    private data class ShortcutView(val shortcuts: List<ShortcutFace>, val favorites: Set<FavoriteName>)
 
     /** Writes the history file that could not be read to [out], as it was; false when that fails. */
     fun exportDamaged(out: OutputStream): Boolean = runCatching {
@@ -502,7 +378,6 @@ class HistoryStore private constructor(private val context: Context) {
             val next = limited(change(current))
             val did = effect(current, next)
             if (next == current) return did
-            if (shortcutView(next) != shortcutView(current)) shortcutsStale = true
             _entries.value = next
             did
         }

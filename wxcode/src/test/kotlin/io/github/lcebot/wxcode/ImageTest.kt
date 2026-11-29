@@ -17,6 +17,7 @@ class ImageTest {
 
     private val text = "EUH YM11\$1F 8/4*BRXG8Q.7D3MH-T/YW6.79ZJ"
     private val symbol = WxEncoder.encode(text)
+    private val decoder = WxDecoder()
 
     @Test
     fun frontal() = assertReads(view(radius = 150.0, degrees = 0.0))
@@ -40,7 +41,7 @@ class ImageTest {
     fun noCodeWhereThereIsNone() {
         val image = LumaImage(ByteArray(400 * 400) { 200.toByte() }, 400, 400)
         val eyes = listOf(Point(100.0, 100.0), Point(300.0, 100.0), Point(100.0, 300.0))
-        assertNull(WxDecoder.decode(image, eyes))
+        assertNull(decoder.decode(image, eyes))
     }
 
     @Test
@@ -49,7 +50,7 @@ class ImageTest {
         val image = render(h)
         val eyes = WxStyle.eyes.map(h::map)
         for (order in listOf(listOf(0, 1, 2), listOf(2, 0, 1), listOf(1, 2, 0), listOf(2, 1, 0))) {
-            assertEquals(text, WxDecoder.decode(image, order.map(eyes::get))?.text)
+            assertEquals(text, decoder.decode(image, order.map(eyes::get))?.text)
         }
     }
 
@@ -58,7 +59,7 @@ class ImageTest {
         val random = Random(4)
         // Eye centres as a detector would report them, off by up to a pixel.
         val eyes = WxStyle.eyes.map(h::map).map { Point(it.x + random.nextDouble(-1.0, 1.0), it.y + random.nextDouble(-1.0, 1.0)) }
-        val code = assertNotNull(WxDecoder.decode(image, eyes))
+        val code = assertNotNull(decoder.decode(image, eyes))
         assertEquals(text, code.text)
         val centre = h.center
         assertTrue(hypot(code.homography.center.x - centre.x, code.homography.center.y - centre.y) < 0.05 * h.circumradius)

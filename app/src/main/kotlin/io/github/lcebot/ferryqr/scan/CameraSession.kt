@@ -1,4 +1,4 @@
-package io.github.lcebot.ferryqr.ui
+package io.github.lcebot.ferryqr.scan
 
 import android.content.Context
 import android.hardware.camera2.CameraCaptureSession
@@ -30,12 +30,6 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.Observer
-import io.github.lcebot.ferryqr.scan.AutoZoom
-import io.github.lcebot.ferryqr.scan.FocusController
-import io.github.lcebot.ferryqr.scan.LiveAnalyzer
-import io.github.lcebot.ferryqr.scan.LiveReport
-import io.github.lcebot.ferryqr.scan.WeChatEngine
-import io.github.lcebot.ferryqr.scan.ZxingEngine
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlin.math.abs
@@ -111,6 +105,33 @@ private class Captures {
     }
 }
 
+/**
+ * The camera the scanner's controls point at. Automatic zoom, focus and the torch all read it here,
+ * and the binding that holds the camera sets and clears it, so a camera let go of leaves every
+ * control at once. It is set and cleared on the main thread and read on any.
+ */
+class CameraTarget {
+    @Volatile
+    var camera: Camera? = null
+        private set
+
+    private val changes = ArrayList<() -> Unit>()
+
+    /**
+     * Runs [action] on the main thread whenever the camera changes, for a control that keeps state
+     * of its own for the camera. Register while the scanner is built, before any camera binds.
+     */
+    fun onChange(action: () -> Unit) {
+        changes += action
+    }
+
+    internal fun set(camera: Camera?) {
+        if (this.camera === camera) return
+        this.camera = camera
+        changes.forEach { it() }
+    }
+}
+
 /** Where the bound camera is, as the viewfinder over it shows. */
 internal sealed interface CameraStatus {
     /**
@@ -139,7 +160,7 @@ internal sealed interface CameraStatus {
  * leaves the screen.
  */
 @Stable
-class Torch {
+class Torch internal constructor(private val target: CameraTarget) {
     /** Whether the bound camera has a flash unit to light. */
     var available by mutableStateOf(false)
         internal set
@@ -147,10 +168,8 @@ class Torch {
     var on by mutableStateOf(false)
         internal set
 
-    internal var camera: Camera? = null
-
     fun set(on: Boolean) {
-        camera?.cameraControl?.enableTorch(on)
+        target.camera?.cameraControl?.enableTorch(on)
     }
 }
 
@@ -173,21 +192,16 @@ internal class CameraReset(val stillWanted: Boolean)
 @Stable
 internal class ScannerCamera(zxing: ZxingEngine, wechat: WeChatEngine, report: (LiveReport) -> Unit) {
     private val executor: ExecutorService = Executors.newSingleThreadExecutor()
-    private val autoZoom = AutoZoom()
-    val focus = FocusController()
+    private val target = CameraTarget()
+    private val autoZoom = AutoZoom(target)
+    val focus = FocusController(target)
     val analyzer = LiveAnalyzer(zxing, wechat, autoZoom, focus, report)
     private val stills = StillTaker(analyzer)
-    val torch = Torch()
+    val torch = Torch(target)
 
     /** The bound camera's zoom ratio. */
     var zoom by mutableFloatStateOf(1f)
         private set
-
-    /**
-     * The camera the viewfinder's gestures control. A reset lets go of it at once, while its session
-     * stays bound for the still, since the camera on its way out does not count.
-     */
-    private var camera: Camera? = null
 
     private val _status = MutableStateFlow<CameraStatus>(CameraStatus.Connecting)
 
@@ -213,22 +227,90 @@ internal class ScannerCamera(zxing: ZxingEngine, wechat: WeChatEngine, report: (
         )
         .build()
     private lateinit var provider: ProcessCameraProvider
-    private var config: SessionConfig? = null
-    private var analyzing: ImageAnalysis? = null
-    private var captures = Captures()
-    private var stopObserving: (() -> Unit)? = null
+
+    /** The session bound last, until the next one binds or [release] unbinds it; a reset only retires it. */
+    private var current: Binding? = null
 
     /**
-     * The lifecycle the session bound last is bound for, so a screen that goes after the next one
-     * has bound lets go of nothing but its own.
+     * One bound session: the camera bound for [owner]'s lifecycle with [analysis] and the preview as
+     * [config], its [captures], and the observers and rotation listener that follow it. Binding it
+     * points the controls at its camera.
      */
-    private var boundOwner: LifecycleOwner? = null
+    private inner class Binding(
+        val owner: LifecycleOwner,
+        private val config: SessionConfig,
+        private val analysis: ImageAnalysis,
+        private val camera: Camera,
+        val captures: Captures,
+        context: Context,
+        preview: Preview,
+    ) {
+        /** Set once the binding has let go of the camera, though its session may still be bound. */
+        var retired = false
+            private set
 
-    /**
-     * Counts the cameras let go of, so the picture of one a reset let go of while it was still
-     * connecting never turns the status [CameraStatus.Live] for the camera bound next.
-     */
-    private var retired = 0
+        private val stopTurning = followRotation(context, preview, analysis)
+        private val stopObserving = observe()
+
+        init {
+            target.set(camera)
+        }
+
+        /** Whether this is the binding the status follows, bound last and not retired. */
+        val counts: Boolean get() = current === this && !retired
+
+        private fun observe(): () -> Unit {
+            val info = camera.cameraInfo
+            val zoomObserver = Observer<ZoomState> { zoom = it.zoomRatio }
+            val torchObserver = Observer<Int> { torch.on = it == TorchState.ON }
+            // A camera that binds can still fail to open, as when another app holds it or a policy
+            // disables it, and CameraX reports that here rather than from the binding. The camera
+            // counts as running again once it opens: one that failed while its picture showed shows
+            // it again, and one that failed before waits for its first frame. A passing error that
+            // CameraX retries at once is not worth a message.
+            val stateObserver = Observer<CameraState> { state ->
+                val error = state.error
+                if (error != null && error.code != CameraState.ERROR_OTHER_RECOVERABLE_ERROR) {
+                    fail()
+                } else if (state.type == CameraState.Type.OPEN) {
+                    reported = false
+                    val failed = _status.value as? CameraStatus.Failed
+                    if (failed != null) _status.value = if (failed.wasLive) CameraStatus.Live else CameraStatus.Connecting
+                }
+            }
+            info.zoomState.observe(owner, zoomObserver)
+            info.torchState.observe(owner, torchObserver)
+            info.cameraState.observe(owner, stateObserver)
+            torch.available = info.hasFlashUnit()
+            return {
+                info.zoomState.removeObserver(zoomObserver)
+                info.torchState.removeObserver(torchObserver)
+                info.cameraState.removeObserver(stateObserver)
+                torch.on = false
+            }
+        }
+
+        /**
+         * Lets go of the camera all but its session, which stays bound for the still over it: the
+         * controls, the torch button included, let go of it, and its observers go, so a failure of
+         * its own neither tells the page again nor stands for the camera bound next.
+         */
+        fun retire() {
+            if (retired) return
+            retired = true
+            stopTurning()
+            stopObserving()
+            torch.available = false
+            target.set(null)
+        }
+
+        /** Retires the binding and unbinds its session. */
+        fun close() {
+            retire()
+            analysis.clearAnalyzer()
+            provider.unbind(config)
+        }
+    }
 
     /**
      * Gets hold of CameraX, which fails, besides on a device without a back camera, when the camera
@@ -261,7 +343,7 @@ internal class ScannerCamera(zxing: ZxingEngine, wechat: WeChatEngine, report: (
      * draw on.
      */
     fun bind(owner: LifecycleOwner, context: Context, onSurface: (SurfaceRequest) -> Unit): Boolean {
-        release()
+        unbind()
         val preview = Preview.Builder().setResolutionSelector(selector).build()
         preview.setSurfaceProvider { onSurface(it) }
         val analysis = ImageAnalysis.Builder()
@@ -277,77 +359,29 @@ internal class ScannerCamera(zxing: ZxingEngine, wechat: WeChatEngine, report: (
             provider.bindToLifecycle(owner, provider.preferredBackCamera(), config)
         } catch (e: Exception) {
             analysis.clearAnalyzer()
-            // The camera let go of above had the flash unit the torch button stands for, and no
-            // camera is bound now.
-            torch.available = false
             fail()
             return false
         }
-        this.config = config
-        boundOwner = owner
-        this.captures = captures
-        analyzing = analysis
-        camera = started
-        autoZoom.camera = started
-        focus.camera = started
-        val stopTurning = followRotation(context, preview, analysis)
-        val stopWatching = observe(started, owner)
-        stopObserving = {
-            stopTurning()
-            stopWatching()
-        }
+        current = Binding(owner, config, analysis, started, captures, context, preview)
         return true
     }
 
-    private fun observe(camera: Camera, owner: LifecycleOwner): () -> Unit {
-        val info = camera.cameraInfo
-        val zoomObserver = Observer<ZoomState> { zoom = it.zoomRatio }
-        val torchObserver = Observer<Int> { torch.on = it == TorchState.ON }
-        // A camera that binds can still fail to open, as when another app holds it or a policy
-        // disables it, and CameraX reports that here rather than from the binding. The camera
-        // counts as running again once it opens: one that failed while its picture showed shows it
-        // again, and one that failed before waits for its first frame. A passing error that CameraX
-        // retries at once is not worth a message.
-        val stateObserver = Observer<CameraState> { state ->
-            val error = state.error
-            if (error != null && error.code != CameraState.ERROR_OTHER_RECOVERABLE_ERROR) {
-                fail()
-            } else if (state.type == CameraState.Type.OPEN) {
-                reported = false
-                val failed = _status.value as? CameraStatus.Failed
-                if (failed != null) _status.value = if (failed.wasLive) CameraStatus.Live else CameraStatus.Connecting
-            }
-        }
-        info.zoomState.observe(owner, zoomObserver)
-        info.torchState.observe(owner, torchObserver)
-        info.cameraState.observe(owner, stateObserver)
-        torch.camera = camera
-        torch.available = info.hasFlashUnit()
-        return {
-            info.zoomState.removeObserver(zoomObserver)
-            info.torchState.removeObserver(torchObserver)
-            info.cameraState.removeObserver(stateObserver)
-            torch.camera = null
-            torch.on = false
-        }
-    }
-
     /**
-     * Follows the bound camera's picture into [status] until cancelled, as when the next session
-     * binds: [CameraStatus.Live] as the picture reaches the viewfinder, and [CameraStatus.Stopped] as
-     * the camera closes when [owner] stops, as when a page opens over the scanner. The camera opens
-     * black as the scanner starts again, so it is [CameraStatus.Connecting] until its first frame after.
+     * Follows the picture of the camera bound last into [status] until cancelled, as when the next
+     * session binds: [CameraStatus.Live] as the picture reaches the viewfinder, and
+     * [CameraStatus.Stopped] as the camera closes when its lifecycle stops, as when a page opens over
+     * the scanner. The camera opens black as the scanner starts again, so it is
+     * [CameraStatus.Connecting] until its first frame after.
      */
-    suspend fun follow(owner: LifecycleOwner) {
-        val captures = captures
-        val following = retired
+    suspend fun follow() {
+        val binding = current ?: return
         var stopped = false
-        owner.lifecycle.currentStateFlow
+        binding.owner.lifecycle.currentStateFlow
             .map { it.isAtLeast(Lifecycle.State.STARTED) }
             .distinctUntilChanged()
             .collectLatest { running ->
                 // A camera a reset has let go of says nothing of the camera bound next.
-                if (retired != following) return@collectLatest
+                if (!binding.counts) return@collectLatest
                 if (!running) {
                     stopped = true
                     _status.value = CameraStatus.Stopped
@@ -355,11 +389,11 @@ internal class ScannerCamera(zxing: ZxingEngine, wechat: WeChatEngine, report: (
                 }
                 if (stopped) {
                     // Captures from before the camera closed say nothing of the picture it opens with.
-                    captures.forget()
+                    binding.captures.forget()
                     _status.value = CameraStatus.Connecting
                 }
-                captures.await()
-                if (retired == following) _status.value = CameraStatus.Live
+                binding.captures.await()
+                if (binding.counts) _status.value = CameraStatus.Live
             }
     }
 
@@ -375,7 +409,7 @@ internal class ScannerCamera(zxing: ZxingEngine, wechat: WeChatEngine, report: (
      * switch lenses.
      */
     fun pinch(factor: Float): Boolean {
-        val bound = camera ?: return false
+        val bound = target.camera ?: return false
         val state = bound.cameraInfo.zoomState.value ?: return false
         autoZoom.onUserZoom()
         val next = (state.zoomRatio * factor).coerceIn(state.minZoomRatio, state.maxZoomRatio)
@@ -393,42 +427,31 @@ internal class ScannerCamera(zxing: ZxingEngine, wechat: WeChatEngine, report: (
     }
 
     /**
-     * Binds the camera anew. The camera on its way out is let go of at once, all but its session,
-     * which stays bound for the still over it: its controls and observers go, a failure of its own
-     * neither tells the page again nor stands for the camera bound next, and the status is
-     * [CameraStatus.Connecting] from here until the next camera shows its picture.
+     * Binds the camera anew. The camera on its way out is retired at once, so its controls go and
+     * a tap or pinch meanwhile does nothing, while its session stays bound for the still over it.
+     * The status is [CameraStatus.Connecting] from here until the next camera shows its picture.
      */
     fun requestReset() {
         val stillWanted = _status.value == CameraStatus.Live
-        retire()
+        current?.retire()
+        startOver()
         _resets.value = CameraReset(stillWanted)
     }
 
     /** Unbinds the session bound last, when it was bound for [owner]. */
     fun release(owner: LifecycleOwner) {
-        if (owner === boundOwner) release()
+        if (current?.owner === owner) unbind()
     }
 
-    private fun release() {
-        boundOwner = null
-        val bound = config
-        if (bound != null) {
-            autoZoom.camera = null
-            focus.camera = null
-            analyzing?.clearAnalyzer()
-            provider.unbind(bound)
-            config = null
-            analyzing = null
-        }
+    private fun unbind() {
+        current?.close()
+        current = null
         // A preview started again reads the status from scratch, not what the last session reached.
-        retire()
+        startOver()
     }
 
-    private fun retire() {
-        stopObserving?.invoke()
-        stopObserving = null
-        camera = null
-        retired++
+    /** The camera that follows starts with no failure reported and its picture not in view yet. */
+    private fun startOver() {
         reported = false
         _status.value = CameraStatus.Connecting
     }
@@ -452,7 +475,7 @@ private fun followRotation(context: Context, preview: Preview, analysis: ImageAn
     val displays = context.getSystemService(DisplayManager::class.java) ?: return {}
     // A context of no display has no turn to follow.
     val shownOn = try {
-        context.display?.displayId
+        context.display.displayId
     } catch (e: UnsupportedOperationException) {
         null
     } ?: return {}

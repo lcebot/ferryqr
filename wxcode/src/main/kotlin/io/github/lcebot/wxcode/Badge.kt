@@ -20,8 +20,15 @@ private const val MIN_CONTRAST = 40
 /**
  * Locates the round badge every WeChat code carries where a fourth eye would sit. With the three
  * eyes it gives four points, which fix the code's perspective exactly.
+ *
+ * Its working room is kept from one look to the next and grows only with the window, since a code
+ * that keeps failing to read is looked at again on every frame; so one badge finder serves one
+ * thread at a time, as the [WxDecoder] that owns it does.
  */
-internal object Badge {
+internal class Badge {
+    private val histogram = IntArray(256)
+    private var foreground = BooleanArray(0)
+    private var stack = IntArray(0)
 
     /**
      * The badge centre in [image], looked for near where [affine], fitted to the eyes, puts it.
@@ -40,21 +47,27 @@ internal object Badge {
         val h = y1 - y0
         if (w < 8 || h < 8) return null
 
-        val histogram = IntArray(256)
+        val size = w * h
+        if (foreground.size < size) {
+            foreground = BooleanArray(size)
+            stack = IntArray(size)
+        }
+        val foreground = foreground
+        val stack = stack
+        histogram.fill(0)
         for (y in y0 until y1) for (x in x0 until x1) histogram[image[x, y]]++
-        val light = percentile(histogram, w * h, 0.90)
-        val dark = percentile(histogram, w * h, 0.02)
+        val light = percentile(histogram, size, 0.90)
+        val dark = percentile(histogram, size, 0.02)
         if (light - dark < MIN_CONTRAST) return null
         val threshold = light - (light - dark) / 4
 
-        val foreground = BooleanArray(w * h)
         for (y in 0 until h) for (x in 0 until w) foreground[y * w + x] = image[x0 + x, y0 + y] < threshold
 
         val expected = PI * WxStyle.BADGE_RADIUS * WxStyle.BADGE_RADIUS * radius * radius
         var best: Point? = null
         var bestDistance = MAX_OFFSET * radius
-        val stack = IntArray(w * h)
-        for (start in foreground.indices) {
+        // Only the window's own part of the room is read; the flood fill stays inside it.
+        for (start in 0 until size) {
             if (!foreground[start]) continue
             // Flood fill with 8-connectivity, clearing pixels as they are taken.
             foreground[start] = false

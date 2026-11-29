@@ -2,7 +2,6 @@ package io.github.lcebot.ferryqr.ui
 
 import android.app.Activity
 import android.content.Context
-import android.os.Build
 import androidx.activity.compose.LocalActivity
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Box
@@ -21,6 +20,7 @@ import androidx.compose.ui.platform.LocalContext
 import io.github.lcebot.ferryqr.R
 import io.github.lcebot.ferryqr.dispatch.ActionResult
 import io.github.lcebot.ferryqr.dispatch.CardAction
+import io.github.lcebot.ferryqr.dispatch.Launch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -107,8 +107,7 @@ internal class ActionResults(
             }
             ActionResult.Copied -> {
                 haptics.confirm()
-                // Android 13 and later confirm clipboard writes with their own overlay.
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) message(R.string.copied)
+                if (!Launch.systemConfirmsCopy) message(R.string.copied)
             }
             ActionResult.Unavailable -> {
                 haptics.reject()

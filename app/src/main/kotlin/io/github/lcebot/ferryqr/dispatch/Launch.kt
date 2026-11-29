@@ -66,6 +66,13 @@ internal object Launch {
 
     fun share(activity: Activity, text: String): Boolean = start(activity, Intents.share(text))
 
+    /**
+     * Whether the system confirms a clipboard write with an overlay of its own, as Android 13 and
+     * later do, so a message from the app would only repeat it.
+     */
+    val systemConfirmsCopy: Boolean
+        get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+
     /** A [sensitive] text gets no label, since clipboard managers may show the label in full. */
     fun copy(context: Context, text: String, sensitive: Boolean = false) {
         // Cut at whole code points, so a label never ends in half of a surrogate pair.

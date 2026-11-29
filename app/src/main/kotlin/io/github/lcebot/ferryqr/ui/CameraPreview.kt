@@ -36,6 +36,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import io.github.lcebot.ferryqr.scan.CameraStatus
+import io.github.lcebot.ferryqr.scan.LAYERS_BLUR
+import io.github.lcebot.ferryqr.scan.ScannerCamera
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -118,7 +121,7 @@ internal fun CameraPreview(
                     first = false
                     // Connecting costs nothing once CameraX is held, and asking on every reset lets
                     // one asked after CameraX could not be reached try it again.
-                    if (camera.connect(context) && camera.bind(owner, context) { surface = it }) camera.follow(owner)
+                    if (camera.connect(context) && camera.bind(owner, context) { surface = it }) camera.follow()
                 }
             }
         } finally {

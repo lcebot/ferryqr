@@ -40,7 +40,6 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.zIndex
 import io.github.lcebot.ferryqr.R
 import kotlin.math.min
 import kotlinx.coroutines.coroutineScope
@@ -218,22 +217,21 @@ internal fun ReorderAutoScroll(listState: LazyListState, session: FavoriteDragSe
  * The favorites moved as rows of the list whose rows [items] keys, while [session] has the list's
  * mode on. The row in hand is drawn apart from its place by as far as the finger took it, and passes
  * a neighbour once its middle crosses the neighbour's. It sets its dragged look down as the finger
- * lifts and stays above its neighbours only until it lands, so letting go answers at once. Its slot,
- * where it will land, shows the [zone] the tiles show for a tile in hand, once the row has moved,
- * and the zone fades as the row settles into it, which it does on the spec [settleSpec] gives as it
- * is let go. Each favorite row takes its drawing from [rowModifier] and what it does as it is
- * reordered from [dragOf].
+ * lifts and stays above its neighbours, as [entryLifted] raises it, only until it lands, so letting
+ * go answers at once. Its slot, where it will land, shows the [zone] the tiles show for a tile in
+ * hand, once the row has moved, and the zone fades as the row settles into it, which it does on the
+ * spec [settleSpec] gives as it is let go. Each favorite row takes its drawing from [rowModifier]
+ * and what picks it up from [gripOf].
  */
 @Stable
 internal class ListDragLayout(
     private val listState: LazyListState,
     private val session: FavoriteDragSession,
-    private val haptics: Haptics,
     private val items: HistoryItems,
     private val settleSpec: () -> FiniteAnimationSpec<Rect>,
 ) : FavoriteDragLayout {
-    /** What each favorite row does as it is reordered, made once per favorite and kept while it is one. */
-    private val drags = HashMap<String, RowDrag>()
+    /** What picks up each favorite row, made once per favorite and kept while it is one. */
+    private val grips = HashMap<String, FavoriteGrip>()
 
     /**
      * Where the slot of the row in hand is, in a measure of its own that moves by the distance its
@@ -256,10 +254,10 @@ internal class ListDragLayout(
 
     /**
      * How the row of the favorite [key], at [index] of [count] favorites, is drawn: in hand or
-     * gliding into its place, it is drawn apart from its place, above its neighbours, rather than
-     * sliding with the list on [moving]. That follows whether it moves rather than whether the mode
-     * is on, so a row still gliding as the mode ends lands rather than jumping to its slot. While the
-     * mode is on, screen readers, which have no finger to drag with, move it a place at a time.
+     * gliding into its place, it is drawn apart from its place rather than sliding with the list on
+     * [moving]. That follows whether it moves rather than whether the mode is on, so a row still
+     * gliding as the mode ends lands rather than jumping to its slot. While the mode is on, screen
+     * readers, which have no finger to drag with, move it a place at a time.
      */
     @Composable
     fun rowModifier(key: String, index: Int, count: Int, moving: Modifier): Modifier {
@@ -267,7 +265,6 @@ internal class ListDragLayout(
         val moveUp = stringResource(R.string.favorite_move_up)
         val moveDown = stringResource(R.string.favorite_move_down)
         return (if (dragged) Modifier else moving)
-            .zIndex(if (dragged) 1f else 0f)
             .graphicsLayer { if (dragged) translationY = session.positionOf(key)?.top ?: 0f }
             .then(
                 if (!session.active) {
@@ -284,31 +281,20 @@ internal class ListDragLayout(
     }
 
     /**
-     * What the row of the favorite [key] does as it is reordered, the same each time it is asked
-     * for, so the row skips composing again while its reordering has not changed.
+     * What picks up the row of the favorite [key], the same each time it is asked for, so the row
+     * skips composing again while its reordering has not changed.
      */
-    fun dragOf(key: String): RowDrag = drags.getOrPut(key) {
-        RowDrag(
-            onDragStart = { pickUp(key) },
-            onDrag = { session.drag(Offset(0f, it)) },
-            onDragEnd = { session.drop(key, settleSpec()) },
-        )
+    fun gripOf(key: String): FavoriteGrip = grips.getOrPut(key) {
+        FavoriteGrip(key, session, this, alongList = true, settleSpec = settleSpec)
     }
 
-    /** Lets go of what the rows of entries outside [favorites], the favorites' contents, do as they are reordered. */
-    fun keepDrags(favorites: Set<String>) {
-        drags.keys.retainAll(favorites)
+    /** Lets go of what picks up the rows of entries outside [favorites], the favorites' contents. */
+    fun keepGrips(favorites: Set<String>) {
+        grips.keys.retainAll(favorites)
     }
 
     /** Whether the row of the favorite [key] takes the dragged look: in hand while the list's mode is on. */
     fun isLifted(key: String): Boolean = session.active && session.hand == key
-
-    /** Picks up the row of [text], or says it is refused, as [FavoriteDragSession.pickUp] does. */
-    private fun pickUp(text: String): Boolean {
-        if (!session.pickUp(text, this)) return false
-        haptics.step()
-        return true
-    }
 
     /** A row is drawn apart from its place in the list, so its place is where it is drawn from. */
     override fun place(key: String, order: List<String>): Rect = Rect.Zero

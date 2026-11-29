@@ -49,14 +49,13 @@ private const val BASE_ZOOM = 1f
  *
  * [observe] runs on the analysis thread; the other methods run on the main thread.
  */
-class AutoZoom {
+class AutoZoom(private val target: CameraTarget) {
+    init {
+        // A camera bound anew starts at the base zoom, so nothing kept for the last one holds.
+        target.onChange(::clearState)
+    }
 
-    @Volatile
-    var camera: Camera? = null
-        set(value) {
-            field = value
-            clearState()
-        }
+    private val camera: Camera? get() = target.camera
 
     @Volatile
     private var autoZoomed = false

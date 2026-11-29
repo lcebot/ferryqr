@@ -3,18 +3,27 @@ package io.github.lcebot.ferryqr.ui
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.VectorConverter
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -155,8 +164,18 @@ internal class FavoriteDragSession(
     /** Whether the favorites follow [order] rather than the history: while the list's mode is on, or any favorite moves. */
     val engaged: Boolean get() = active || moving.isNotEmpty()
 
-    /** Whether any favorite is in hand or gliding into its place. */
-    val busy: Boolean get() = moving.isNotEmpty()
+    /**
+     * Whether a favorite may be picked up, as a row or a tile: none is in hand, since a second finger
+     * takes nothing over, and no finger holds a swipe in [list], since a favorite picked up mid-swipe
+     * would leave the swipe going on, and acting, under it.
+     */
+    fun canPickUp(list: MagneticList): Boolean = hand == null && !list.held
+
+    /**
+     * Whether an entry, a row or a tile, may be swiped: not while a favorite is in hand or gliding
+     * into its place, so a swipe never leans, deletes or unfavorites entries a drag is moving among.
+     */
+    fun canSwipe(): Boolean = moving.isEmpty()
 
     /** Whether [key] is in hand or gliding into its place. */
     fun isMoving(key: String): Boolean = key in moving
@@ -220,7 +239,7 @@ internal class FavoriteDragSession(
         val caughtAgain = key in moving
         settles.remove(key)?.job?.cancel()
         if (!engaged) kept = order.toList()
-        moving.getOrPut(key) { mutableStateOf(at) }
+        if (key !in moving) moving[key] = mutableStateOf(at)
         this.layout = layout
         hand = key
         moved = false
@@ -340,5 +359,97 @@ internal class FavoriteDragSession(
         if (reached == kept) return
         kept = reached
         commit(reached)
+    }
+}
+
+/**
+ * What picks up the favorite [key] of [session], as a row or a tile, in [layout], and sets it down
+ * gliding on the spec [settleSpec] gives then. Each favorite keeps one for as long as its row or
+ * tile does, so one whose pick-up has not changed is given the same one and is not composed again.
+ * A favorite [alongList] moves only down the list, as a row, which passes its neighbours by its
+ * middle, so neither the finger's sideways travel nor where it holds the row bears on it.
+ */
+@Stable
+internal class FavoriteGrip(
+    private val key: String,
+    private val session: FavoriteDragSession,
+    private val layout: FavoriteDragLayout,
+    private val alongList: Boolean,
+    private val settleSpec: () -> FiniteAnimationSpec<Rect>,
+) {
+    /**
+     * Picks the favorite up, held [grab] from the top-left of where it is drawn, or says it is
+     * refused, as [FavoriteDragSession.canPickUp] tells for [list] and [FavoriteDragSession.pickUp]
+     * tells.
+     */
+    fun pickUp(list: MagneticList, grab: Offset): Boolean =
+        session.canPickUp(list) && session.pickUp(key, layout, if (alongList) Offset.Zero else grab)
+
+    /** Moves the favorite in hand by [amount], dragged once past [slop]; true for the step that starts dragging it. */
+    fun drag(amount: Offset, slop: Float): Boolean {
+        val before = session.moved
+        session.drag(if (alongList) Offset(0f, amount.y) else amount, slop)
+        return !before && session.moved
+    }
+
+    fun drop() = session.drop(key, settleSpec())
+}
+
+/**
+ * Picks up the favorite of [grip], a row or a tile, with this element's drags, after a long press
+ * when [afterLongPress] and at once otherwise, as on a row's handle; with no [grip], nothing is
+ * picked up here. A long press picked up plays the long-press feedback a long-clickable control
+ * would, and the handle the light step a drag past a place plays. [onLifted] runs as the favorite
+ * is picked up and [onDragged] as it starts being dragged rather than only held. Only a drag whose
+ * start picked the favorite up moves it and sets it down, so a second finger on another favorite
+ * while one is held takes nothing over. The drag keeps what it picked up and always sets that down
+ * as it ends, even when it is cut off, as when the mode it started in ends under the finger or the
+ * row or tile leaves.
+ */
+@Composable
+internal fun Modifier.favoritePickUp(
+    grip: FavoriteGrip?,
+    list: MagneticList,
+    afterLongPress: Boolean,
+    onLifted: () -> Unit = {},
+    onDragged: () -> Unit = {},
+): Modifier {
+    val haptics = rememberHaptics()
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val lifted by rememberUpdatedState(onLifted)
+    val dragged by rememberUpdatedState(onDragged)
+    return pointerInput(grip, list, afterLongPress, rtl) {
+        if (grip == null) return@pointerInput
+        var held = false
+        // After a long press the finger rests where it pressed, so the favorite counts as dragged
+        // once it moves past the touch slop; on the handle the detector has waited the slop out.
+        val slop = if (afterLongPress) viewConfiguration.touchSlop else 0f
+        val start: (Offset) -> Unit = { at ->
+            // Places are laid out from the right in a right-to-left layout, so the finger is too.
+            held = grip.pickUp(list, if (rtl) Offset(size.width - at.x, at.y) else at)
+            if (held) {
+                if (afterLongPress) haptics.longPress() else haptics.step()
+                lifted()
+            }
+        }
+        val end: () -> Unit = {
+            if (held) grip.drop()
+            held = false
+        }
+        val move: (PointerInputChange, Offset) -> Unit = { change, amount ->
+            change.consume()
+            if (held && grip.drag(if (rtl) Offset(-amount.x, amount.y) else amount, slop)) dragged()
+        }
+        try {
+            if (afterLongPress) {
+                detectDragGesturesAfterLongPress(onDragStart = start, onDragEnd = end, onDragCancel = end, onDrag = move)
+            } else {
+                detectDragGestures(onDragStart = start, onDragEnd = end, onDragCancel = end, onDrag = move)
+            }
+        } finally {
+            // Cut off, detectDragGestures says nothing, unlike the long-press detector, so what was
+            // picked up is set down here.
+            end()
+        }
     }
 }
