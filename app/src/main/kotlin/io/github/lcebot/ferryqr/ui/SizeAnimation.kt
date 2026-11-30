@@ -1,5 +1,6 @@
 package io.github.lcebot.ferryqr.ui
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
@@ -8,6 +9,9 @@ import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Size
@@ -28,13 +32,41 @@ import kotlinx.coroutines.launch
 
 /**
  * An AnimatedContent transition that fades the old content out and the new in on [fade] while the
- * container springs to the new content's size on [resize].
+ * container springs to the new content's size on [resize]. [CrossfadeLabel] suits a label better,
+ * as this spring may take the container below the new content's size for a moment.
  *
  * The container is left unclipped, so content keeps its edges while the spring undershoots a smaller
  * size on its way there.
  */
 internal fun crossfadeResizing(fade: FiniteAnimationSpec<Float>, resize: FiniteAnimationSpec<IntSize>): ContentTransform =
     ContentTransform(fadeIn(fade), fadeOut(fade), sizeTransform = SizeTransform(clip = false) { _, _ -> resize })
+
+/**
+ * A label that fades from one [targetState] to the next on [fade] while its container springs to the
+ * new label's size on [resize], through [animateSize], so it never goes below the size of the label
+ * it holds, which would cut that label off. Both labels sit at [alignment] in the container as it
+ * resizes, so neither moves inside it.
+ */
+@Composable
+internal fun <S> CrossfadeLabel(
+    targetState: S,
+    modifier: Modifier = Modifier,
+    fade: FiniteAnimationSpec<Float> = MaterialTheme.motionScheme.fastEffectsSpec(),
+    resize: FiniteAnimationSpec<Size> = MaterialTheme.motionScheme.fastSpatialSpec(),
+    alignment: Alignment = Alignment.Center,
+    label: String = "label",
+    content: @Composable (S) -> Unit,
+) {
+    AnimatedContent(
+        targetState = targetState,
+        modifier = modifier.animateSize(resize, alignment),
+        transitionSpec = { (fadeIn(fade) togetherWith fadeOut(fade)) using null },
+        contentAlignment = alignment,
+        label = label,
+    ) { shown ->
+        content(shown)
+    }
+}
 
 /**
  * Reports the size of what it holds as it changes on [spec], which may be one of the theme's

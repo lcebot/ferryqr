@@ -82,9 +82,9 @@ internal class FrameSteps {
  * lean and corners, are stepped by one [FollowerLoop], so a target given on every move of a finger
  * starts nothing; [follow] steps a value on its own until it arrives.
  *
- * The value is an [Animatable], so an animation of its own, such as a fling, can take it over while
- * the follower is [held]. A follower that has no place yet is not [placed], and [place] puts it in
- * its first place at once and springs it from there to every later one.
+ * The value is an [Animatable], so an animation of its own, such as a fling, can take it over for as
+ * long as [drive] holds it. A follower that has no place yet is not [placed], and [place] puts it
+ * in its first place at once and springs it from there to every later one.
  */
 internal class SpringFollower<T, V : AnimationVector>(val value: Animatable<T, V>) {
     private val converter = value.typeConverter
@@ -102,10 +102,16 @@ internal class SpringFollower<T, V : AnimationVector>(val value: Animatable<T, V
     private var target: T = value.value
 
     /**
-     * While set, the follower leaves the value alone, for another animation to move it: a step of a
-     * running spring would otherwise cancel that animation. Targets given meanwhile are only kept.
+     * How many blocks of [drive] are in progress, during which the follower leaves the value alone,
+     * for another animation to move it: a step of a running spring would otherwise cancel that
+     * animation. Blocks may overlap, as when a finger catches an entry its release still moves.
      */
-    var held = false
+    private var holds = 0
+
+    /** Whether a target was given during the holds in progress, which are then only kept. */
+    private var aimedWhileHeld = false
+
+    private val held: Boolean get() = holds > 0
 
     /**
      * Whether the value has been put in a place, by [snapTo] or [place], since it was made or
@@ -152,6 +158,32 @@ internal class SpringFollower<T, V : AnimationVector>(val value: Animatable<T, V
         placed = true
     }
 
+    /**
+     * Runs [block], which moves the value with an animation of its own, such as a fling, or holds it
+     * where it puts it until cancelled, while the follower leaves it alone. Blocks may overlap, and
+     * once the last ends, a target given meanwhile is followed from where the value is,
+     * on the spring set for it, with [loop], the one that steps this follower, woken to step it
+     * there. With none given, the value stays where the block left it until the next target.
+     */
+    suspend fun <R> drive(loop: FollowerLoop, block: suspend Animatable<T, V>.() -> R): R {
+        holds++
+        try {
+            return value.block()
+        } finally {
+            loop.wake(free())
+        }
+    }
+
+    /** Ends a hold of [drive], and says whether the value now has a target given meanwhile to go to. */
+    private fun free(): Boolean {
+        if (--holds > 0) return false
+        val aimed = aimedWhileHeld
+        aimedWhileHeld = false
+        // A target given before the block is stale once the block has moved the value.
+        if (!aimed) target = value.value
+        return aimed
+    }
+
     /** Takes the value's place away, so the next [place] puts it in its place at once. */
     fun unplace() {
         stopAnimating()
@@ -164,7 +196,10 @@ internal class SpringFollower<T, V : AnimationVector>(val value: Animatable<T, V
      */
     suspend fun aim(target: T): Boolean {
         this.target = target
-        if (held) return false
+        if (held) {
+            aimedWhileHeld = true
+            return false
+        }
         if (spring == null) {
             value.snapTo(target)
             return false
@@ -177,7 +212,7 @@ internal class SpringFollower<T, V : AnimationVector>(val value: Animatable<T, V
      * a value that springs to every place it is given rather than following a finger directly.
      */
     suspend fun aim(target: T, spec: AnimationSpec<T>): Boolean {
-        if (spring == null && value.value == target) {
+        if (!held && spring == null && value.value == target) {
             this.target = target
             return false
         }
@@ -195,11 +230,15 @@ internal class SpringFollower<T, V : AnimationVector>(val value: Animatable<T, V
     /**
      * Moves the value on by the frame at [now] toward its target, on the spring that carries it, and
      * says whether it is still on its way. Once it arrives the spring ends, and later targets are set
-     * directly again. A value held, or carried by no spring, is left where it is.
+     * directly again. A value held is left where it is, and one carried by no spring is put at its
+     * target, which differs from where it is only for a target given while it was held.
      */
     suspend fun step(now: Long): Boolean {
         if (held) return false
-        val running = spring ?: return false
+        val running = spring ?: run {
+            if (value.value != target) value.snapTo(target)
+            return false
+        }
         val elapsed = frames.elapsed(now)
         if (elapsed == 0L) return true
         if (frames.resumed) velocity = rest
@@ -246,7 +285,8 @@ internal class FollowerLoop(private val followers: () -> Iterable<SpringFollower
     suspend fun <T> moveTo(follower: SpringFollower<T, *>, target: T, spec: AnimationSpec<T>) =
         wake(follower.place(target, spec))
 
-    private fun wake(moving: Boolean) {
+    /** Has the loop step its followers from the next frame on, when [moving] says one is on its way. */
+    fun wake(moving: Boolean) {
         if (moving) needed.trySend(Unit)
     }
 

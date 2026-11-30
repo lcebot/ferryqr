@@ -2,6 +2,7 @@
 
 package io.github.lcebot.ferryqr.ui
 
+import android.graphics.RectF
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
@@ -23,6 +24,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntSize
+import io.github.lcebot.ferryqr.scan.centredRegion
 import kotlin.math.max
 import kotlin.math.min
 
@@ -86,6 +88,10 @@ internal sealed interface CenteredPicture {
     }
 
     fun toView(left: Float, top: Float, right: Float, bottom: Float): Rect = Rect(toView(left, top), toView(right, bottom))
+
+    /** The pixels of the picture that [part] of the view shows, cut to the picture; empty where it shows none of it. */
+    fun toFrame(part: RectF): android.graphics.Rect =
+        centredRegion(part, view.width, view.height, frame.width, frame.height, scale)
 }
 
 /**

@@ -31,10 +31,10 @@ private const val MAX_ENTRIES = 500
 
 /**
  * [favoritedAt] is when the entry became a favorite, or 0 while it is not one. [label] is a name the
- * user gave the entry, shown in place of its content. [shortcutAt] is when the user added the
- * favorite to the app shortcuts, or 0 while it is not among them. [favoriteRank] places a favorite
- * among the others, lowest first; favorites of the same rank, as all are until the user reorders
- * them, show the newest first.
+ * user gave the entry, shown in place of its content. [shortcut] tells whether the user added the
+ * favorite to the app shortcuts, which follow the order of the favorites. [favoriteRank] places a
+ * favorite among the others, lowest first; favorites of the same rank, as all are until the user
+ * reorders them, show the newest first.
  */
 data class HistoryEntry(
     val text: String,
@@ -42,11 +42,10 @@ data class HistoryEntry(
     val time: Long,
     val favoritedAt: Long = 0L,
     val label: String? = null,
-    val shortcutAt: Long = 0L,
+    val shortcut: Boolean = false,
     val favoriteRank: Int = 0,
 ) {
     val favorite: Boolean get() = favoritedAt > 0L
-    val shortcut: Boolean get() = shortcutAt > 0L
 
     /** What the entry holds, read once for every place that shows, names or opens it. */
     val content: ReadContent get() = ReadContent.of(text, format)
@@ -74,14 +73,14 @@ internal fun digestOf(text: String): String {
 }
 
 /**
- * What is kept of [entry] where the system holds it outside the app, as saved state while the
- * process is gone and app shortcuts are: its content itself, unless it is of a sensitive kind, such
+ * What is kept of [content] where the system holds it outside the app, as saved state while the
+ * process is gone and app shortcuts are: the content itself, unless it is of a sensitive kind, such
  * as a two-factor key, that [settings] do not keep in history, when only a digest goes there. Either
  * finds the entry again through [HistoryStore.findSaved] once the history is read.
  */
-fun savedForm(entry: HistoryEntry, settings: AppSettings): String {
-    val kind = entry.content.sensitiveKind
-    return if (kind == null || settings.keeps(kind).value) SAVED_TEXT + entry.text else SAVED_DIGEST + digestOf(entry.text)
+fun savedForm(content: ReadContent, settings: AppSettings): String {
+    val kind = content.sensitiveKind
+    return if (kind == null || settings.keeps(kind).value) SAVED_TEXT + content.text else SAVED_DIGEST + digestOf(content.text)
 }
 
 /**
@@ -148,8 +147,8 @@ class HistoryStore private constructor(private val context: Context) {
             val read = runCatching { read() }.getOrElse { FileRead(emptyList(), writable = false) }
             _damaged.value = unreadable.exists()
             synchronized(lock) {
-                var current = read.entries
-                pending.forEach { current = limited(it(current)) }
+                var current = withinLimits(emptyList(), read.entries)
+                pending.forEach { current = withinLimits(current, it(current)) }
                 pending.clear()
                 _entries.value = current
                 if (current != read.entries) saves.trySend(Unit)
@@ -199,6 +198,17 @@ class HistoryStore private constructor(private val context: Context) {
     }
 
     /**
+     * The content kept as [saved], a [savedForm], once the file is read, so the name its entry has
+     * is known: in [format] where [saved] holds the content itself, else as the history holds it, or
+     * null when the history has none, as for sensitive content the settings do not keep.
+     */
+    suspend fun findSavedContent(saved: String, format: String): ReadContent? {
+        if (!saved.startsWith(SAVED_TEXT)) return findSaved(saved)?.content
+        entries.filterNotNull().first()
+        return ReadContent.of(saved.removePrefix(SAVED_TEXT), format)
+    }
+
+    /**
      * The entry with [text], or null while the history has none, from once the file is read. Only
      * changes to that entry reach its collectors, so one control following one content is left
      * alone as the rest of the history changes.
@@ -231,7 +241,7 @@ class HistoryStore private constructor(private val context: Context) {
      */
     fun requestFavorite(content: ReadContent, favorite: Boolean, askName: Boolean = false): FavoriteRequest {
         if (favorite) {
-            val names = content.names(context, _entries.value?.find { it.text == content.text }?.label)
+            val names = namesOf(content)
             if (askName || (AppSettings.of(context).namesFavorites.value && !names.hasOwnName)) {
                 return FavoriteRequest.NeedsName(names.shortTitle)
             }
@@ -239,6 +249,10 @@ class HistoryStore private constructor(private val context: Context) {
         setFavorite(content, favorite)
         return FavoriteRequest.Done
     }
+
+    /** The names [content] goes by, with the name the user gave its entry, if any. */
+    fun namesOf(content: ReadContent): ContentNames =
+        content.names(context, _entries.value?.find { it.text == content.text }?.label)
 
     /**
      * Makes the content a favorite under [name], which [requestFavorite] asked for; a blank one
@@ -266,7 +280,7 @@ class HistoryStore private constructor(private val context: Context) {
                 when {
                     it.text != text -> it
                     favorite -> it.copy(favoritedAt = now, favoriteRank = top, label = if (label != null) name else it.label)
-                    else -> it.copy(favoritedAt = 0L, shortcutAt = 0L, favoriteRank = 0)
+                    else -> it.copy(favoritedAt = 0L, shortcut = false, favoriteRank = 0)
                 }
             }
         }
@@ -291,17 +305,9 @@ class HistoryStore private constructor(private val context: Context) {
         entries.map { entry -> ranks[entry.text]?.let { entry.copy(favoriteRank = it) } ?: entry }
     }
 
-    /** Only favorites become shortcuts, and no more than [FavoriteShortcuts.MAX] of them. */
+    /** Only favorites become shortcuts, and no more than [FavoriteShortcuts.MAX] of them, see [withinLimits]. */
     fun setShortcut(text: String, shortcut: Boolean) = update { entries ->
-        val full = entries.count { it.shortcut } >= FavoriteShortcuts.MAX
-        entries.map {
-            when {
-                it.text != text || !it.favorite || it.shortcut == shortcut -> it
-                !shortcut -> it.copy(shortcutAt = 0L)
-                full -> it
-                else -> it.copy(shortcutAt = System.currentTimeMillis())
-            }
-        }
+        entries.map { if (it.text == text && it.favorite) it.copy(shortcut = shortcut) else it }
     }
 
     /** A [label] that is no name of the user's own, see [ownLabel], removes the name. */
@@ -375,7 +381,7 @@ class HistoryStore private constructor(private val context: Context) {
                 pending += change
                 return unread
             }
-            val next = limited(change(current))
+            val next = withinLimits(current, change(current))
             val did = effect(current, next)
             if (next == current) return did
             _entries.value = next
@@ -385,10 +391,22 @@ class HistoryStore private constructor(private val context: Context) {
         return result
     }
 
-    /** Entries other than favorites past [MAX_ENTRIES] are dropped. */
-    private fun limited(entries: List<HistoryEntry>): List<HistoryEntry> {
-        val dropped = entries.filterNot { it.favorite }.drop(MAX_ENTRIES).toSet()
-        return if (dropped.isEmpty()) entries else entries.filterNot { it in dropped }
+    /**
+     * [after], what a change made of [before], held to the limits every change keeps to: entries
+     * other than favorites past [MAX_ENTRIES] are dropped, and no more than [FavoriteShortcuts.MAX]
+     * favorites are shortcuts. Past that, the shortcuts the change brought in, such as those an undo
+     * puts back, stop being shortcuts, so those the user sees in the launcher stay; any still too
+     * many give way in the order of the favorites, the last first.
+     */
+    private fun withinLimits(before: List<HistoryEntry>, after: List<HistoryEntry>): List<HistoryEntry> {
+        val dropped = after.filterNot { it.favorite }.drop(MAX_ENTRIES).toSet()
+        val limited = if (dropped.isEmpty()) after else after.filterNot { it in dropped }
+        val shortcuts = favoritesOf(limited).filter { it.shortcut }
+        if (shortcuts.size <= FavoriteShortcuts.MAX) return limited
+        val had = before.filter { it.shortcut }.mapTo(HashSet()) { it.text }
+        val (stayed, brought) = shortcuts.partition { it.text in had }
+        val kept = (stayed + brought).take(FavoriteShortcuts.MAX).mapTo(HashSet()) { it.text }
+        return limited.map { if (it.shortcut && it.text !in kept) it.copy(shortcut = false) else it }
     }
 
     /** What reading the file came to: the entries it could read, and whether saving may write over it. */
@@ -403,9 +421,10 @@ class HistoryStore private constructor(private val context: Context) {
     private fun read(): FileRead {
         val bytes = try {
             file.readFully()
-        } catch (e: FileNotFoundException) {
-            return FileRead(emptyList())
         } catch (e: Exception) {
+            // A file that is there but cannot be opened is reported as not found too, and it holds
+            // the only copy of the history, so only a file that is missing counts as an empty one.
+            if (e is FileNotFoundException && !file.baseFile.exists()) return FileRead(emptyList())
             return FileRead(emptyList(), writable = setAside { file.baseFile.copyTo(unreadable) })
         }
         var whole = true
@@ -420,7 +439,8 @@ class HistoryStore private constructor(private val context: Context) {
                         time = o.getLong("time"),
                         favoritedAt = o.optLong("favoritedAt"),
                         label = o.optString("label").ifEmpty { null },
-                        shortcutAt = o.optLong("shortcutAt"),
+                        // A shortcut may be marked by the time it was made one, which reads the same.
+                        shortcut = o.optBoolean("shortcut") || o.optLong("shortcutAt") > 0L,
                         favoriteRank = o.optInt("favoriteRank"),
                     )
                 } catch (e: Exception) {
@@ -461,7 +481,7 @@ class HistoryStore private constructor(private val context: Context) {
         entries.forEach {
             val o = JSONObject().put("text", it.text).put("format", it.format).put("time", it.time)
             if (it.favorite) o.put("favoritedAt", it.favoritedAt)
-            if (it.shortcut) o.put("shortcutAt", it.shortcutAt)
+            if (it.shortcut) o.put("shortcut", true)
             if (it.favorite && it.favoriteRank != 0) o.put("favoriteRank", it.favoriteRank)
             it.label?.let { label -> o.put("label", label) }
             array.put(o)

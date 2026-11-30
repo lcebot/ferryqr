@@ -4,6 +4,7 @@ import android.graphics.Rect
 import android.os.SystemClock
 import androidx.camera.core.Camera
 import kotlin.math.abs
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 
@@ -47,82 +48,100 @@ private const val BASE_ZOOM = 1f
  * multi-camera the zoom ratio also drives the switch to the telephoto lens. A pinch hands the zoom
  * to the user until the next scan.
  *
- * [observe] runs on the analysis thread; the other methods run on the main thread.
+ * [observe] runs on the analysis thread; the other methods run on the main thread. One lock guards
+ * the state together with every zoom asked of the camera here, so a pinch or a new scan comes either
+ * before a step, which then is not taken, or after it, which then has the last word.
  */
 class AutoZoom(private val target: CameraTarget) {
-    init {
-        // A camera bound anew starts at the base zoom, so nothing kept for the last one holds.
-        target.onChange(::clearState)
+    /** Why steps are off until the next scan. */
+    private enum class Off {
+        /** The user pinched, which hands the zoom to them. */
+        USER,
+
+        /** The camera did not follow the last step, so the WeChat detector is not held back for another. */
+        STALLED,
+
+        /** A high zoom produced no result in time and was undone. */
+        GAVE_UP,
+    }
+
+    /**
+     * The zoom this asked for last, [requested] at [stepAt], while the camera stays at it. [highSince]
+     * is when the camera reached [HIGH_ZOOM] there, 0 while it is below.
+     */
+    private class Zoomed(val requested: Float, val stepAt: Long) {
+        var highSince = 0L
     }
 
     private val camera: Camera? get() = target.camera
 
-    @Volatile
-    private var autoZoomed = false
+    private val lock = Any()
 
-    @Volatile
-    private var userOverride = false
+    /** The automatic zoom in place, which this undoes; null at the base zoom or at a zoom the user set. */
+    private var zoomed: Zoomed? = null
 
-    @Volatile
-    private var smallSince = 0L
-
-    @Volatile
-    private var lastSeenAt = 0L
-
-    /** Set when the camera did not follow the previous request, so the WeChat detector is not held back. */
-    @Volatile
-    private var stalled = false
-
-    /** Set when a high zoom timed out; automatic zoom stays off until the next scan. */
-    @Volatile
-    private var gaveUp = false
-
-    @Volatile
-    private var highZoomSince = 0L
-
-    @Volatile
-    private var lastStepAt = 0L
-
-    @Volatile
-    private var lastRequested = 0f
+    /** Why no step is taken until the next scan; null while steps may be taken. */
+    private var off: Off? = null
 
     /**
-     * Returns true while zooming in is still expected to help, so the caller can postpone the far
-     * more expensive WeChat detector until the zoom has run its course.
+     * The ratio asked of the camera last, by a step, a reset or a pinch, which a pinch multiplies;
+     * the zoom state lags a step posted from the analysis thread. Null until this asks one of the
+     * camera bound.
      */
-    fun observe(suspects: List<Rect>, frameWidth: Int, frameHeight: Int): Boolean {
-        val cam = camera ?: return false
-        val now = SystemClock.elapsedRealtime()
+    private var asked: Float? = null
 
-        if (autoZoomed && !userOverride && highZoomTimedOut(cam, now)) {
-            cam.cameraControl.setZoomRatio(BASE_ZOOM.coerceIn(cam))
-            autoZoomed = false
-            gaveUp = true
-            lastRequested = 0f
-            return false
+    private var smallSince = 0L
+    private var lastSeenAt = 0L
+
+    init {
+        // A camera bound anew starts at the base zoom, so nothing kept for the last one holds.
+        target.onChange { synchronized(lock) { clearState() } }
+    }
+
+    /**
+     * Returns null when zooming in is not expected to help. Otherwise it returns the factor by which
+     * a step asked in this frame scales the frame about its centre, or 1 when none was, so the caller
+     * can postpone the far more expensive WeChat detector until the zoom has run its course and keep
+     * what it located where the step puts it. Throughout a step's cooldown it returns 1 whatever the
+     * codes' size, since the lens may still be switching to the zoom asked.
+     */
+    fun observe(suspects: List<Rect>, frameWidth: Int, frameHeight: Int): Float? =
+        synchronized(lock) { consider(suspects, frameWidth, frameHeight) }
+
+    /** [observe], under [lock]. */
+    private fun consider(suspects: List<Rect>, frameWidth: Int, frameHeight: Int): Float? {
+        val cam = camera ?: return null
+        val now = SystemClock.elapsedRealtime()
+        val auto = zoomed
+
+        if (auto != null && auto.timedOut(cam, now)) {
+            ask(cam, BASE_ZOOM.coerceIn(cam))
+            zoomed = null
+            off = Off.GAVE_UP
+            return null
         }
 
         if (suspects.isEmpty()) {
             smallSince = 0L
-            if (autoZoomed && !userOverride && now - lastSeenAt > RESET_AFTER_MS) {
-                cam.cameraControl.setZoomRatio(BASE_ZOOM.coerceIn(cam))
-                autoZoomed = false
-                lastRequested = 0f
-                highZoomSince = 0L
+            if (auto != null && now - lastSeenAt > RESET_AFTER_MS) {
+                ask(cam, BASE_ZOOM.coerceIn(cam))
+                zoomed = null
             }
-            return false
+            return null
         }
         lastSeenAt = now
-        if (userOverride || stalled || gaveUp) return false
+        if (off != null) return null
+        // A step just taken is still running its course, whatever size the codes waiting are now given.
+        if (auto != null && now - auto.stepAt < COOLDOWN_MS) return 1f
 
         val box = suspects.union()
         val fill = max(box.width(), box.height()) / min(frameWidth, frameHeight).toFloat()
         if (fill <= 0f || fill >= SMALL_FILL) {
             smallSince = 0L
-            return false
+            return null
         }
 
-        val state = cam.cameraInfo.zoomState.value ?: return false
+        val state = cam.cameraInfo.zoomState.value ?: return null
         val current = state.zoomRatio
         val ceiling = min(state.maxZoomRatio, MAX_AUTO_ZOOM)
 
@@ -137,66 +156,87 @@ class AutoZoom(private val target: CameraTarget) {
         val target = min(current * factor, ceiling)
         if (target / current < MIN_GAIN) {
             smallSince = 0L
-            return false
+            return null
         }
 
         if (smallSince == 0L) smallSince = now
-        if (now - smallSince < SETTLE_MS || now - lastStepAt < COOLDOWN_MS) return true
-        if (lastRequested > 0f && current < lastRequested * 0.9f) {
-            stalled = true
-            return false
+        if (now - smallSince < SETTLE_MS) return 1f
+        if (auto != null && current < auto.requested * 0.9f) {
+            off = Off.STALLED
+            return null
         }
 
-        cam.cameraControl.setZoomRatio(target)
-        autoZoomed = true
-        lastStepAt = now
-        lastRequested = target
+        ask(cam, target)
+        zoomed = Zoomed(target, now)
         smallSince = 0L
-        return true
+        return target / current
     }
 
-    private fun highZoomTimedOut(cam: Camera, now: Long): Boolean {
+    /** Whether the camera has stayed at or above [HIGH_ZOOM] for longer than a result may take there. */
+    private fun Zoomed.timedOut(cam: Camera, now: Long): Boolean {
         val ratio = cam.cameraInfo.zoomState.value?.zoomRatio ?: return false
         if (ratio < HIGH_ZOOM) {
-            highZoomSince = 0L
+            highSince = 0L
             return false
         }
-        if (highZoomSince == 0L) highZoomSince = now
-        return now - highZoomSince > HIGH_ZOOM_TIMEOUT_MS
+        if (highSince == 0L) highSince = now
+        return now - highSince > HIGH_ZOOM_TIMEOUT_MS
     }
 
-    /** A pinch hands zoom control to the user until the next scan starts. */
-    fun onUserZoom() {
-        userOverride = true
+    /**
+     * Zooms by [factor] from the ratio asked last, as a pinch asks, which hands zoom control to the
+     * user until the next scan starts. Returns whether the zoom passed a whole ratio, where logical
+     * cameras tend to switch lenses.
+     */
+    fun pinch(factor: Float): Boolean {
+        synchronized(lock) {
+            val cam = camera ?: return false
+            val state = cam.cameraInfo.zoomState.value ?: return false
+            val previous = asked ?: state.zoomRatio
+            val next = (previous * factor).coerceIn(state.minZoomRatio, state.maxZoomRatio)
+            zoomed = null
+            off = Off.USER
+            ask(cam, next)
+            return floor(next) != floor(previous)
+        }
     }
 
     /** Returns to the base zoom when a new scan starts, unless the user set the zoom themselves. */
     fun reset() {
-        val cam = camera
-        if (cam != null && autoZoomed && !userOverride) {
-            cam.cameraControl.setZoomRatio(BASE_ZOOM.coerceIn(cam))
+        synchronized(lock) {
+            val cam = camera
+            val auto = zoomed != null
+            clearState()
+            if (cam != null && auto) ask(cam, BASE_ZOOM.coerceIn(cam))
         }
-        clearState()
     }
 
     /** Returns to the base zoom no matter who set the current one. */
     fun forceReset() {
-        camera?.let { it.cameraControl.setZoomRatio(BASE_ZOOM.coerceIn(it)) }
-        clearState()
+        synchronized(lock) {
+            clearState()
+            camera?.let { ask(it, BASE_ZOOM.coerceIn(it)) }
+        }
     }
 
+    /** Asks the camera for [ratio] and keeps it as the ratio asked last. Called under [lock]. */
+    private fun ask(cam: Camera, ratio: Float) {
+        cam.cameraControl.setZoomRatio(ratio)
+        asked = ratio
+    }
+
+    /** Called under [lock]. */
     private fun clearState() {
-        autoZoomed = false
-        userOverride = false
-        stalled = false
-        gaveUp = false
+        zoomed = null
+        off = null
+        asked = null
         smallSince = 0L
         lastSeenAt = 0L
-        highZoomSince = 0L
-        lastStepAt = 0L
-        lastRequested = 0f
     }
 }
+
+/** Where a point at this coordinate shows once the camera zooms by [factor] about [center]. */
+internal fun Float.zoomedAbout(center: Float, factor: Float): Float = center + (this - center) * factor
 
 private fun Float.coerceIn(camera: Camera): Float {
     val state = camera.cameraInfo.zoomState.value ?: return this

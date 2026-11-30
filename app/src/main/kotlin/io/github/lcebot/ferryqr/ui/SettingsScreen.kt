@@ -320,7 +320,7 @@ private fun ChoiceDescription(@StringRes description: Int) {
 private fun CreateSettings() {
     val haptics = rememberHaptics()
     val settings = rememberAppSettings()
-    val keepFormat by settings.rememberFormat.flow.collectAsStateWithLifecycle()
+    val keepFormat by settings.rememberedFormat.flow.collectAsStateWithLifecycle()
     SettingsSection(R.string.generate_title) {
         row { shape ->
             SwitchItem(
@@ -330,10 +330,7 @@ private fun CreateSettings() {
                 shape = shape,
                 onChange = { on ->
                     haptics.toggle(on)
-                    settings.rememberFormat.value = on
-                    // Picks are recorded only while the setting is on, so turning it on again starts
-                    // from the automatic choice rather than a pick from long ago.
-                    if (!on) settings.lastFormat.value = null
+                    settings.rememberedFormat.enabled = on
                 },
             )
         }

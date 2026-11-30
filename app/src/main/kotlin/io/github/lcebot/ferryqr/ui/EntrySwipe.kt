@@ -40,7 +40,9 @@ import io.github.lcebot.ferryqr.history.HistoryEntry
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.sign
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
@@ -77,7 +79,10 @@ internal const val FLY_PAST = 1.25f
  * [haptics] it plays, its thresholds in pixels, the springs it settles on, keeps up with the finger
  * on and fades what it shows behind the entry on, and what letting it go does. It flies off out of
  * [window] and on by [shadow] pixels, as [flyDistance] gives, and [leavesOnFavorite] keeps it gone
- * once a favorite swipe acts, as a favorite tile that leaves the favorites does.
+ * once a favorite swipe acts, as a favorite tile that leaves the favorites does. [containerFades]
+ * tells who fades an entry its action takes away out at its last place, so it fades once: its
+ * container, as the list fades a row that has left its items, or else the swipe, fading what it
+ * shows behind the entry, as for a tile, which the tiles keep in place until the swipe hides it.
  */
 internal class SwipeSetup(
     val entry: HistoryEntry,
@@ -99,6 +104,7 @@ internal class SwipeSetup(
     val onDelete: (HistoryEntry) -> Long,
     val onFavorite: (HistoryEntry, Boolean) -> Unit,
     val leavesOnFavorite: Boolean,
+    val containerFades: Boolean,
 )
 
 /**
@@ -126,11 +132,21 @@ internal class EntrySwipe {
 
     /**
      * Whether the entry, taken away by its action, is hidden where it flew to, out of the window,
-     * once what the swipe showed behind it has faded, until a finger or undo brings it back. Rows
-     * and tiles alike are then not placed at all, so nothing of it is drawn or takes a touch.
+     * once it has faded out, until a finger or undo brings it back. Rows and tiles alike are then
+     * not placed at all, so nothing of it is drawn or takes a touch, and a row composed again to
+     * fly back shows nothing of it before it starts.
      */
     var hidden by mutableStateOf(false)
         private set
+
+    /** How many compositions of the entry hold the swipe, from [attach] until [detach]. */
+    private var compositions = 0
+
+    /**
+     * Whether its action has taken the entry away while its container fades it out, as
+     * [SwipeSetup.containerFades] tells, until the container lets it go and the swipe hides it.
+     */
+    private var fadingOut = false
 
     /**
      * Whether the entry comes into view at once rather than fading in, as rows and tiles alike read
@@ -139,8 +155,20 @@ internal class EntrySwipe {
      */
     fun showsAtOnce(presence: Presence): Boolean = presence == Presence.Returning || acting
 
-    /** Whether the swipe holds the entry apart from the rest: under a finger, settling, flying off or flying back. */
+    /**
+     * Whether the swipe holds the entry apart from the rest, which keeps it drawn above them: under a
+     * finger, settling, flying off or flying back.
+     */
     val engaged: Boolean get() = pull != null || acting
+
+    /**
+     * Whether the entry takes its raised elevation: while a finger holds it and as it flies off, but
+     * not as it heads home, let go to come back or brought back by undo. Its shadow then settles
+     * while it is still [engaged], so the shadow is down before the entry stops being drawn above
+     * its neighbours, as a favorite let go sets its dragged look down before it lands.
+     */
+    var raised by mutableStateOf(false)
+        private set
 
     /** Where the entry is laid out, read only as it flies off, so the list moving it composes nothing. */
     var place: LayoutCoordinates? = null
@@ -163,6 +191,13 @@ internal class EntrySwipe {
         private set
 
     private var release: Job? = null
+
+    /**
+     * Holds the entry's lean at rest while a finger pulls it, since a pulled entry follows only its
+     * own finger, until it is let go to come back or its composition leaves.
+     */
+    private var leanHold: Job? = null
+
     private val tracker = VelocityTracker1D(isDataDifferential = true)
     private lateinit var setup: SwipeSetup
 
@@ -180,6 +215,9 @@ internal class EntrySwipe {
 
     val armed: Boolean get() = pull?.phase == PullPhase.Detached || acting
 
+    /** The pull a finger holds the entry by: none once it is let go, nor for a drag the page refused. */
+    private val holding: Pull? get() = pull?.takeIf { it.phase != PullPhase.Released }
+
     /** Takes what the swipe acts with, from the composition of its entry once that is kept. */
     fun configure(setup: SwipeSetup) {
         this.setup = setup
@@ -188,8 +226,12 @@ internal class EntrySwipe {
         rtl = setup.rtl
     }
 
-    /** Takes the entry up under a finger, which an entry caught while it moves is swiped on from where it is. */
-    suspend fun start() {
+    /**
+     * Takes the entry up under a finger, which an entry caught while it moves is swiped on from where
+     * it is. The new pull is taken up at once, before what moves the entry has stopped, so a finger
+     * lifting straight away lets go of it rather than finding none and leaving it pulled.
+     */
+    fun start() {
         val setup = this.setup
         val list = setup.list
         val magnet = setup.magnet
@@ -199,13 +241,10 @@ internal class EntrySwipe {
         list.scope.launch { backdrop.snapTo(1f) }
         acting = false
         hidden = false
-        shift.held = false
+        fadingOut = false
+        raised = true
         shift.value.updateBounds(null, null)
         tracker.resetTracking()
-        // Taken up from where it shows, so it stays under the finger: what it leans with the pulls
-        // of other fingers becomes its own shift at once, and its lean is held at rest until it is
-        // let go, since a pulled entry follows only its own finger.
-        magnet.lean.held = true
         val leaning = magnet.lean.value.value
         val moving = shift.value.velocity
         val from = shift.value.value + leaning
@@ -217,24 +256,36 @@ internal class EntrySwipe {
             finger = if (loose) from else from / PULLED_SHARE
             if (loose) phase = PullPhase.Detached
         }
-        // The shift first, which may wait for a release still running to stop, then the lean and
-        // what the swipe shows behind the entry straight after it, so no frame shows one moved
-        // without the others: the backdrop starts where the new pull has it rather than springing
-        // there from where the other fingers had it.
-        if (leaning != 0f) shift.value.snapTo(from)
-        magnet.lean.snapTo(0f)
-        magnet.ownPose(swiped)?.let { magnet.backdrop.snapTo(it.backdrop) }
-        if (from != 0f) shift.animateWith(setup.quick, moving) else shift.stopAnimating()
         // The pull of a release caught before it settled gives way to the new one at once, so the
         // entry never pulls its neighbours twice.
         pull?.let { list.pulls.remove(it) }
         pull = swiped
         list.pulls.add(swiped)
+        // Taken up from where it shows, so it stays under the finger: what it leans with the pulls of
+        // other fingers becomes its own shift, and its lean is held at rest until it is let go, since
+        // a pulled entry follows only its own finger. The lean is held from here on, so the new pull
+        // does not move it, and the shift is held until it has taken the lean over, which may wait
+        // for a release still running to stop; meanwhile the finger's travel is only kept, and the
+        // shift follows it from there. The lean and what the swipe shows behind the entry go straight
+        // after the shift, so no frame shows one moved without the others: the backdrop starts where
+        // the new pull has it rather than springing there from where the other fingers had it.
+        leanHold?.cancel()
+        leanHold = list.scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            magnet.lean.drive(magnet.loop) {
+                shift.drive<Unit>(loop) {
+                    if (from != 0f) shift.animateWith(setup.quick, moving) else shift.stopAnimating()
+                    if (leaning != 0f) snapTo(from)
+                }
+                snapTo(0f)
+                magnet.ownPose(swiped)?.let { magnet.backdrop.snapTo(it.backdrop) }
+                awaitCancellation()
+            }
+        }
     }
 
     /** Moves the finger holding the entry on by [delta], coming loose or rejoining as it crosses the thresholds. */
     private fun move(delta: Float) {
-        val swiped = pull ?: return
+        val swiped = holding ?: return
         tracker.addDataPoint(SystemClock.uptimeMillis(), delta)
         swiped.finger += delta
         val travel = abs(swiped.finger)
@@ -282,10 +333,11 @@ internal class EntrySwipe {
      * aimed past the window's edge on that side and stopped once it has left, as [flyDistance] gives,
      * so the action follows at once. A favorite swipe slides it back once done, unless
      * [SwipeSetup.leavesOnFavorite]. A delete swipe leaves the swipe with the list's departures,
-     * under the undo session the deletion gives, while undoing can bring the entry back.
+     * under the undo session the deletion gives, while undoing can bring the entry back. A drag the
+     * page refused holds no pull, so its end lets nothing go.
      */
     fun stop(velocity: Float) {
-        val swiped = pull ?: return
+        val swiped = holding ?: return
         val detached = swiped.phase == PullPhase.Detached
         val side = sign(swiped.finger)
         val fast = abs(velocity) >= setup.dismissVelocity
@@ -299,60 +351,65 @@ internal class EntrySwipe {
      * taken away while the finger is still down, which is no choice of the finger's.
      */
     fun settle() {
-        val swiped = pull?.takeIf { it.phase != PullPhase.Released } ?: return
+        val swiped = holding ?: return
         letGo(swiped, 0f, acts = false)
     }
 
-    /** Lets [swiped] go at [velocity], to act when [acts], as [stop] tells. */
-    private fun letGo(swiped: Pull, velocity: Float, acts: Boolean) {
+    /** Lets [swiped] go at [flung], the finger's velocity, to act when [acts], as [stop] tells. */
+    private fun letGo(swiped: Pull, flung: Float, acts: Boolean) {
         val list = setup.list
-        val magnet = setup.magnet
         val detached = swiped.phase == PullPhase.Detached
         val side = sign(swiped.finger)
-        swiped.releaseVelocity = velocity
+        swiped.releaseVelocity = flung
         swiped.dismissing = acts
         swiped.phase = PullPhase.Released
-        // From here the release moves the entry, and the spring that followed the finger must not step it.
-        shift.held = true
-        release = list.scope.launch {
+        // Heading home, it sets its raised look down at once, and stays above its neighbours until
+        // it is back.
+        if (!acts) raised = false
+        // From here the release moves the entry, so it takes the shift over at once, before the
+        // spring that followed the finger can step it again.
+        release = list.scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
-                if (acts) {
-                    if (!detached) setup.haptics.threshold()
-                    acting = true
-                    val speed = if (detached) max(setup.minDismissVelocity, abs(velocity)) else abs(velocity)
-                    // Aimed past where it has left and stopped there, so the action follows at once
-                    // rather than once the spring has come to rest there.
-                    val edge = flyDistance(place, side, setup.window, setup.shadow)
-                    if (edge > 0f) shift.value.updateBounds(-edge, edge)
-                    shift.value.animateTo(side * edge * FLY_PAST, setup.settle, side * speed)
-                    // Gone, the entry lets go of its neighbours as it acts, so they settle back at
-                    // once rather than once what the swipe showed behind it has faded, and the rows
-                    // the action moves are not taken for its neighbours meanwhile.
-                    list.pulls.remove(swiped)
-                    val entry = setup.entry
-                    if ((side > 0f) != rtl) {
-                        setup.onFavorite(entry, !entry.favorite)
-                        if (!setup.leavesOnFavorite) {
-                            rejoin()
-                            shift.value.animateTo(0f, setup.settle)
-                            acting = false
+                shift.drive<Unit>(loop) {
+                    if (acts) {
+                        if (!detached) setup.haptics.threshold()
+                        acting = true
+                        val speed = if (detached) max(setup.minDismissVelocity, abs(flung)) else abs(flung)
+                        // Aimed past where it has left and stopped there, so the action follows at
+                        // once rather than once the spring has come to rest there.
+                        val edge = flyDistance(place, side, setup.window, setup.shadow)
+                        if (edge > 0f) updateBounds(-edge, edge)
+                        animateTo(side * edge * FLY_PAST, setup.settle, side * speed)
+                        // Gone, the entry lets go of its neighbours as it acts, so they settle back at
+                        // once rather than once what the swipe showed behind it has faded, and the
+                        // rows the action moves are not taken for its neighbours meanwhile.
+                        list.pulls.remove(swiped)
+                        val entry = setup.entry
+                        if ((side > 0f) != rtl) {
+                            setup.onFavorite(entry, !entry.favorite)
+                            if (!setup.leavesOnFavorite) {
+                                raised = false
+                                rejoin()
+                                animateTo(0f, setup.settle)
+                                acting = false
+                            } else {
+                                vanish()
+                            }
                         } else {
+                            list.departures.depart(entry.text, this@EntrySwipe, setup.onDelete(entry))
                             vanish()
                         }
                     } else {
-                        list.departures.depart(entry.text, this@EntrySwipe, setup.onDelete(entry))
-                        vanish()
+                        rejoin()
+                        animateTo(0f, setup.settle, flung)
                     }
-                } else {
-                    rejoin()
-                    shift.value.animateTo(0f, setup.settle, velocity)
                 }
             } finally {
                 list.pulls.remove(swiped)
                 if (pull === swiped) {
                     pull = null
                     // Let go, it leans with the other fingers again, from rest.
-                    magnet.lean.held = false
+                    leanHold?.cancel()
                 }
             }
         }
@@ -364,37 +421,64 @@ internal class EntrySwipe {
      * ending at rest, rather than reaching its place first and then leaning out to them.
      */
     private fun rejoin() {
-        val lean = setup.magnet.lean
-        lean.animateWith(setup.settle, 0f)
-        lean.held = false
+        setup.magnet.lean.animateWith(setup.settle, 0f)
+        leanHold?.cancel()
+    }
+
+    /** A composition of the entry takes the swipe up, until it calls [detach]. */
+    fun attach() {
+        compositions++
     }
 
     /**
-     * Takes the entry its action has taken away, already out of the window, from view: what the swipe
-     * showed behind it fades, and the entry is then [hidden] where it is.
+     * A composition of the entry lets the swipe go. An entry it leaves under a finger leans with the
+     * other fingers again. Once no composition holds it, one its container was fading out has gone,
+     * so the swipe hides it, as it hides one it has faded itself.
+     */
+    fun detach() {
+        leanHold?.cancel()
+        compositions--
+        if (compositions == 0 && fadingOut) {
+            fadingOut = false
+            hidden = true
+        }
+    }
+
+    /**
+     * Takes the entry its action has taken away, already out of the window, from view, fading it out
+     * once at its last place. A container that fades it itself, as [SwipeSetup.containerFades] tells,
+     * does so as it lets the entry go, so what the swipe shows behind it stays in view until then and
+     * the entry is [hidden] once it has gone; one already gone is hidden at once. Otherwise what the
+     * swipe showed behind the entry fades, and the entry is then [hidden] where it is.
      */
     private suspend fun vanish() {
+        if (setup.containerFades) {
+            if (compositions == 0) hidden = true else fadingOut = true
+            return
+        }
         backdrop.animateTo(0f, setup.fade)
         hidden = true
     }
 
     /**
      * Brings an entry that flew off back into its place, as when its deletion is undone, returning
-     * once it is there and what the swipe showed behind it has faded back in.
+     * once it is there and what the swipe showed behind it has faded back in. It comes back without
+     * its raised look, as an entry let go to come back does. What the swipe shows behind it is out of
+     * view before the entry shows again, as a row its container faded out left it in view.
      */
     suspend fun comeBack() {
         release?.cancel()
+        fadingOut = false
+        backdrop.snapTo(0f)
         hidden = false
+        raised = false
         coroutineScope {
-            launch {
-                backdrop.snapTo(0f)
-                backdrop.animateTo(1f, setup.fade)
+            launch { backdrop.animateTo(1f, setup.fade) }
+            shift.drive(loop) {
+                updateBounds(null, null)
+                animateTo(0f, setup.settle)
             }
-            shift.held = true
-            shift.value.updateBounds(null, null)
-            shift.value.animateTo(0f, setup.settle)
             acting = false
-            shift.held = false
         }
     }
 }
@@ -402,9 +486,11 @@ internal class EntrySwipe {
 /**
  * The swipe of [entry], at [index] of [group] in [list], leaning [magnet]'s neighbours. Let go to
  * act, it flies off out of the window toward the side it was swiped to, as [EntrySwipe.stop] tells.
- * An entry composed again after it left takes the swipe it left with up again as its [swipe], as the
- * list's departures give it. Brought back by undo, the entry flies back into its place in its turn,
- * once it is [listed] again rather than only composed while it leaves.
+ * Its container, the list for a row and the tiles for a tile, takes [swipe] up for it from the
+ * list's departures, which hand an entry composed again after it left the swipe it left with, so its
+ * placement can read how it shows, and tells through [containerFades] whether it fades the entry out
+ * itself once the entry is taken away. Brought back by undo, the entry flies back into its place in
+ * its turn, once it is [listed] again rather than only composed while it leaves.
  */
 @Composable
 internal fun rememberEntrySwipe(
@@ -415,9 +501,10 @@ internal fun rememberEntrySwipe(
     magnet: Magnet,
     onDelete: (HistoryEntry) -> Long,
     onFavorite: (HistoryEntry, Boolean) -> Unit,
+    swipe: EntrySwipe,
+    containerFades: Boolean,
     leavesOnFavorite: Boolean = false,
     listed: Boolean = true,
-    swipe: EntrySwipe = remember { list.departures.swipeFor(entry.text) },
 ): EntrySwipe {
     val context = LocalContext.current
     val haptics = rememberHaptics()
@@ -445,6 +532,7 @@ internal fun rememberEntrySwipe(
         onDelete = onDelete,
         onFavorite = onFavorite,
         leavesOnFavorite = leavesOnFavorite,
+        containerFades = containerFades,
     )
     // Handed to the swipe once the composition it comes from is kept, never while it is composed.
     SideEffect { swipe.configure(setup) }
@@ -453,9 +541,10 @@ internal fun rememberEntrySwipe(
         swipe.pull?.let { swipe.follow(it) }
     }
     DisposableEffect(list) {
+        swipe.attach()
         onDispose {
             swipe.pull?.let { list.pulls.remove(it) }
-            magnet.lean.held = false
+            swipe.detach()
         }
     }
     // An entry swiped away and brought back by undo flies back from where it went, whether it is
@@ -471,11 +560,15 @@ internal fun rememberEntrySwipe(
 }
 
 /**
- * Lets [swipe] follow horizontal drags; [enabled] is false where the entry takes no swipes. A drag
- * that starts turns [touch], the entry's, into a swipe. A swipe disabled while a finger holds it, as
- * when the favorites are put in their mode for reordering or a held tile is folded away, settles
- * back rather than acting: the drag stops as though the finger had let go, through the callback
- * given with the disabling, which this tells from a release.
+ * Lets [swipe] follow horizontal drags; [enabled] is false where the entry takes no swipes, which
+ * changes only with the entry's own state. A drag that starts turns [touch], the entry's, into a
+ * swipe, while the page's operations let it, as [PageTouch.maySwipe] tells. The rules are weighed
+ * as the drag starts, the moment its finger crosses the touch slop, so a touch elsewhere on the page
+ * composes no entry again; a drag refused there takes up no pull, so it moves nothing and its end
+ * lets nothing go. A swipe disabled while a finger holds it, as when the favorites are put in their
+ * mode for reordering or a held tile is folded away, settles back rather than acting: the drag stops
+ * as though the finger had let go, through the callback given with the disabling, which this tells
+ * from a release.
  */
 internal fun Modifier.entrySwipe(swipe: EntrySwipe, touch: PageTouch, enabled: Boolean = true): Modifier = onPlaced { swipe.place = it }
     .draggable(
@@ -483,8 +576,10 @@ internal fun Modifier.entrySwipe(swipe: EntrySwipe, touch: PageTouch, enabled: B
         Orientation.Horizontal,
         enabled = enabled,
         onDragStarted = {
-            touch.turn(Operation.Swipe)
-            swipe.start()
+            if (touch.maySwipe) {
+                touch.turn(Operation.Swipe)
+                swipe.start()
+            }
         },
         onDragStopped = { velocity -> if (enabled) swipe.stop(velocity) else swipe.settle() },
     )

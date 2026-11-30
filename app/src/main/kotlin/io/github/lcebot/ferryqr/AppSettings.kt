@@ -96,11 +96,10 @@ class AppSettings private constructor(context: Context) {
 
     val fullBrightness = flag(settings, KEY_FULL_BRIGHTNESS)
 
-    /** Whether the create page starts with the format chosen there last. */
-    val rememberFormat = flag(settings, KEY_REMEMBER_FORMAT)
-
-    /** The create page's last choice, a format's name or the automatic choice's key. */
-    val lastFormat = setting(settings, KEY_LAST_FORMAT, { getString(it, null) }, { key, value -> putString(key, value) })
+    val rememberedFormat = RememberedFormat(
+        flag(settings, KEY_REMEMBER_FORMAT),
+        setting(settings, KEY_LAST_FORMAT, { getString(it, null) }, { key, value -> putString(key, value) }),
+    )
 
     /** Whether favorites show as tiles rather than rows. */
     val favoriteTiles = flag(settings, KEY_FAVORITE_TILES)
@@ -149,6 +148,35 @@ class AppSettings private constructor(context: Context) {
      */
     fun cameraFeed(pkg: String): Setting<Boolean> =
         cameraFeeds.computeIfAbsent(pkg) { flag(openIn, CAMERA_FEED_KEY + it) }
+
+    /**
+     * Whether the create page starts with the format chosen there last, and that choice. Choices are
+     * recorded only while [enabled], and switching it off forgets the last one, so switching it on
+     * again starts from the automatic choice rather than a choice from long ago.
+     */
+    class RememberedFormat internal constructor(private val on: Setting<Boolean>, private val last: Setting<String?>) {
+        val flow: StateFlow<Boolean> get() = on.flow
+
+        var enabled: Boolean
+            get() = on.value
+            set(value) {
+                on.value = value
+                if (!value) last.value = null
+            }
+
+        /** The choice the create page starts with, a format's name or [AUTO]. */
+        val initial: String get() = if (on.value) last.value ?: AUTO else AUTO
+
+        /** Records [choice], a format's name or [AUTO], while [enabled]. */
+        fun record(choice: String) {
+            if (on.value) last.value = choice
+        }
+
+        companion object {
+            /** The choice that lets the content decide the format. */
+            const val AUTO = "auto"
+        }
+    }
 
     companion object {
         private const val PREFS = "settings"

@@ -9,14 +9,17 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.SheetState
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -93,6 +96,12 @@ internal fun <T : Any> rememberSheetCloser(onClosed: (T) -> Unit): SheetCloser<T
  * drag on the handle holds off but a drag that starts on scrolling content does not, so the sheet
  * would shake under the finger instead of following it. Padded outside, the sheet keeps one height
  * and its content needs no padding at the top.
+ *
+ * The sheet has a window of its own, whose bars are toned as [ProvideBarTone] tones every window:
+ * the status bar by the window's backdrop under the sheet's scrim, which is what shows above the
+ * sheet, and the navigation bar by the sheet itself, which runs under it. A window opened over the
+ * sheet, as a dialog from its content, sees the same under its bars. Over a backdrop that is not
+ * known, the sheet keeps Material's own toning, which follows the sheet's content colour.
  */
 @Composable
 internal fun <T : Any> ModalSheet(
@@ -100,10 +109,27 @@ internal fun <T : Any> ModalSheet(
     dismissal: T,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val backdrop = LocalBarBackdrop.current
+    val scrim = BottomSheetDefaults.ScrimColor
+    val sheet = BottomSheetDefaults.ContainerColor.brightness()
+    UnderBars(SHEET_LEVEL, statusBar = { it.through(scrim) }, navigationBar = { sheet })
+    // The scrim is drawn in the sheet's own window and laid over the backdrop here, so the layer
+    // above, which is there for the windows over the sheet, is left out rather than counted twice.
+    val darkStatus by rememberDarkIcons { backdrop.statusBar(below = SHEET_LEVEL).through(scrim) }
+    val darkNavigation by rememberDarkIcons { sheet }
     ModalBottomSheet(
         onDismissRequest = { closer.dismissed(dismissal) },
         sheetState = closer.state,
         modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)),
+        // Applied to the sheet's window whenever it changes, as Material sets the bars from these on every recomposition.
+        properties = if (backdrop.known) {
+            ModalBottomSheetProperties(
+                isAppearanceLightStatusBars = darkStatus,
+                isAppearanceLightNavigationBars = darkNavigation,
+            )
+        } else {
+            ModalBottomSheetProperties()
+        },
         content = content,
     )
 }

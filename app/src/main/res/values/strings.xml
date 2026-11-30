@@ -148,10 +148,10 @@
     <string name="default_asks">Asks which app to use</string>
     <string name="default_none">No app available</string>
     <string name="exclusive_not_installed">%1$s needs to be installed to open this.</string>
-    <string name="title_alipay_code">Alipay payment code</string>
+    <string name="title_alipay_code">Alipay code</string>
     <string name="title_alipay_mini_program">Alipay mini program</string>
     <string name="title_alipay_campaign">Alipay campaign</string>
-    <string name="title_wechat_pay_code">WeChat Pay code</string>
+    <string name="title_wechat_pay_code">WeChat Pay personal code</string>
     <string name="title_wechat_merchant_code">WeChat Pay merchant code</string>
     <string name="title_wechat_pay_computer">WeChat Pay on a computer</string>
     <string name="title_wechat_pay">WeChat Pay</string>

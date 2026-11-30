@@ -99,17 +99,13 @@ sealed interface UndoState {
     data class Ended(override val id: Long) : UndoState
 }
 
-/** The keys the open card and dialog are kept under, so both come back after the process is let go. */
+/** The key the open card is kept under, so it comes back after the process is let go. */
 private const val SHOWING_KEY = "showing"
-private const val DIALOG_KEY = "dialog"
-private const val DIALOG_ENTRY_KEY = "dialog-entry"
 
-/** What each dialog is kept as; the entry a rename shows is kept beside it. */
-private const val CLEAR_DIALOG = "clear"
-private const val SUGGEST_TILES_DIALOG = "suggest-tiles"
-private const val RENAME_DIALOG = "rename"
-
-/** A dialog the history page shows over its list, kept across a configuration change and the process being let go. */
+/**
+ * A dialog the history page shows over its list, kept across a configuration change and, through
+ * [SavedDialog], the process being let go.
+ */
 sealed interface HistoryDialog {
     data object Clear : HistoryDialog
 
@@ -117,15 +113,19 @@ sealed interface HistoryDialog {
     data object SuggestTiles : HistoryDialog
 
     data class Rename(val entry: HistoryEntry) : HistoryDialog
+
+    /** Names content as it becomes a favorite, which it does only once named. */
+    data class NameFavorite(val naming: FavoriteNaming) : HistoryDialog
 }
 
 /**
  * What the history page shows and does: the entries, the favorites folded or not, the dialog open
  * and the card shown, and the entries deleted while their deletion can be undone.
  */
-class HistoryViewModel(app: Application, private val saved: SavedStateHandle) : AndroidViewModel(app) {
+class HistoryViewModel(app: Application, private val saved: SavedStateHandle) : AndroidViewModel(app), NamingHost {
     private val store = HistoryStore.get(app)
     val settings = AppSettings.of(app)
+    private val keptDialog = SavedDialog(saved, store, settings)
 
     /** The languages the app shows text in, which the names in the lists are made in. */
     private val languages = app.languages(viewModelScope)
@@ -180,18 +180,9 @@ class HistoryViewModel(app: Application, private val saved: SavedStateHandle) : 
 
     init {
         // A view model made again after the process was let go finds the card and the dialog it
-        // kept. Those showing an entry wait for the history to be read and stay closed when the
-        // entry is gone by then, or when the page has opened or closed one meanwhile.
-        val dialogEntry = saved.get<String>(DIALOG_ENTRY_KEY)
-        when (saved.get<String>(DIALOG_KEY)) {
-            CLEAR_DIALOG -> _dialog.value = HistoryDialog.Clear
-            SUGGEST_TILES_DIALOG -> _dialog.value = HistoryDialog.SuggestTiles
-            RENAME_DIALOG -> viewModelScope.launch {
-                val entry = dialogEntry?.let { store.findSaved(it) }
-                val stillKept = saved.get<String>(DIALOG_KEY) == RENAME_DIALOG && saved.get<String>(DIALOG_ENTRY_KEY) == dialogEntry
-                if (stillKept) show(entry?.let { HistoryDialog.Rename(it) })
-            }
-        }
+        // kept. Those about content wait for the history to be read and stay closed when the
+        // content is gone by then, or when the page has opened or closed one meanwhile.
+        viewModelScope.launch { keptDialog.restore(::show) }
         saved.get<String>(SHOWING_KEY)?.let { kept ->
             viewModelScope.launch {
                 val entry = store.findSaved(kept)
@@ -207,21 +198,17 @@ class HistoryViewModel(app: Application, private val saved: SavedStateHandle) : 
 
     fun show(dialog: HistoryDialog?) {
         _dialog.value = dialog
-        saved[DIALOG_KEY] = when (dialog) {
-            null -> null
-            HistoryDialog.Clear -> CLEAR_DIALOG
-            HistoryDialog.SuggestTiles -> SUGGEST_TILES_DIALOG
-            is HistoryDialog.Rename -> RENAME_DIALOG
-        }
-        saved[DIALOG_ENTRY_KEY] = (dialog as? HistoryDialog.Rename)?.entry?.let { savedForm(it, settings) }
+        keptDialog.keep(dialog)
     }
+
+    override fun showNaming(naming: FavoriteNaming?) = show(naming?.let { HistoryDialog.NameFavorite(it) })
 
     fun open(entry: HistoryEntry?) {
         // Another entry's card never stands in for the one opened, while the same entry opened
         // again keeps its card until it is built again.
         val same = entry != null && entry.text == _showing.value?.text
         _showing.value = entry
-        saved[SHOWING_KEY] = entry?.let { savedForm(it, settings) }
+        saved[SHOWING_KEY] = entry?.let { savedForm(it.content, settings) }
         cards.show(entry?.let { CardSource.Read(it.content, Origin.HISTORY, it.time) }, keep = same)
     }
 

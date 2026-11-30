@@ -15,8 +15,6 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -73,13 +71,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
@@ -232,6 +225,7 @@ fun GeneratorScreen(onBack: () -> Unit) {
                         lines = lines,
                         error = fieldError,
                         trailing = if (clearPlace) clearButton else null,
+                        probe = true,
                     )
                 },
                 onSnackbarLift = { snackbarLift.intValue = it },
@@ -552,10 +546,15 @@ private fun GeneratorToolbar(
 
 /**
  * The field for the text of the code, [lines] tall, with [error] under it when there is one. The
- * page also measures it through a probe that is never shown, and both are drawn here, so the probe
+ * page also measures it through a [probe] that is never shown, and both are drawn here, so the probe
  * always has the field's label, supporting text and icon, and its height stays true. The page may
  * measure it taller than its lines while it springs to a new height; the outline then stretches,
  * with the supporting text kept under it.
+ *
+ * The field shown crossfades a new error in while the error's height springs to its own on the
+ * spring the page moves the field's height on, so a longer or shorter error moves the page in the
+ * same motion as a change of lines. The probe takes the new error's height at once, as it gives the
+ * height the field is heading for.
  */
 @Composable
 private fun GeneratorField(
@@ -563,14 +562,29 @@ private fun GeneratorField(
     lines: Int,
     error: String?,
     trailing: (@Composable () -> Unit)?,
+    probe: Boolean = false,
 ) {
+    val fade = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
+    val resize = MaterialTheme.motionScheme.defaultSpatialSpec<IntSize>()
     OutlinedTextField(
         state = state,
         modifier = Modifier.fillMaxWidth(),
         label = { Text(stringResource(R.string.generate_input)) },
         placeholder = { Text(stringResource(R.string.generate_placeholder)) },
         isError = error != null,
-        supportingText = { Text(error.orEmpty()) },
+        supportingText = {
+            if (probe) {
+                Text(error.orEmpty())
+            } else {
+                AnimatedContent(
+                    targetState = error,
+                    transitionSpec = { crossfadeResizing(fade, resize) },
+                    label = "field-error",
+                ) { shown ->
+                    Text(shown.orEmpty())
+                }
+            }
+        },
         trailingIcon = trailing,
         lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = lines, maxHeightInLines = lines),
     )
@@ -636,27 +650,17 @@ private fun CodePreview(
             label = "code-preview",
         ) { (shown, words) ->
             val code = shown?.base
-            if (code != null && stretched) {
-                PlainCode(code, card.fillMaxSize().then(taps), shape = shape, tall = true)
-            } else if (code != null) {
-                val image = remember(code) { code.asImageBitmap() }
-                // Inside a box, so the white card takes the code's own shape rather than the area's size.
+            if (code != null) {
+                // Inside a box, so a card that wraps the code sits in the middle of the area.
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Box(
-                        card
-                            .clip(shape)
-                            .then(taps)
-                            .background(Color.White)
-                            .padding(CODE_BORDER),
-                    ) {
-                        Image(
-                            bitmap = image,
-                            contentDescription = null,
-                            contentScale = ContentScale.Fit,
-                            filterQuality = FilterQuality.None,
-                            modifier = Modifier.aspectRatio(code.width.toFloat() / code.height),
-                        )
-                    }
+                    PlainCode(
+                        code,
+                        if (stretched) card.fillMaxSize().then(taps) else card.then(taps),
+                        shape = shape,
+                        tall = stretched,
+                        border = CODE_BORDER,
+                        wrap = !stretched,
+                    )
                 }
             } else {
                 Column(

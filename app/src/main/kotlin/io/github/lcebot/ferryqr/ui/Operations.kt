@@ -58,8 +58,8 @@ internal class Operations {
 
     /**
      * Whether the touch [own] may swipe its entry: once every other operation in progress is a
-     * swipe. A swipe under way goes on whatever comes after it, since what starts later is what
-     * the rules refuse.
+     * swipe. Weighed as the entry's drag starts; a swipe under way goes on whatever comes after it,
+     * since what starts later is what the rules refuse.
      */
     fun maySwipe(own: Any): Boolean =
         running[own] == Operation.Swipe || running.all { (token, operation) -> token === own || operation == Operation.Swipe }

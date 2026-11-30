@@ -67,9 +67,10 @@ sealed interface Phase {
     /**
      * The card for [source] shows, as [ScanViewModel.card] holds it. A code that was routed has its
      * card there as the phase turns; a mini program code located but not read has its card built as
-     * it shows.
+     * it shows. Once [closing], the sheet slides away as when dismissed, and scanning resumes as it
+     * closes.
      */
-    data class Showing(val source: CardSource) : Phase
+    data class Showing(val source: CardSource, val closing: Boolean = false) : Phase
 }
 
 /**
@@ -102,7 +103,8 @@ class RouteEffect(
  * so a screen made again never plays it a second time.
  */
 sealed interface ScanEvent {
-    class Message(@StringRes val text: Int) : ScanEvent
+    /** A message to show, which with [failure] tells of something that went wrong and is felt as such. */
+    class Message(@StringRes val text: Int, val failure: Boolean = false) : ScanEvent
 
     /** A mini program code was located but not read, and its card shows. */
     data object MiniCodeFound : ScanEvent
@@ -187,7 +189,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         // none while it is stopped under a page, after which reading starts over.
         viewModelScope.launch {
             camera.status.collect { status ->
-                if (status is CameraStatus.Failed) message(R.string.no_camera)
+                if (status is CameraStatus.Failed) message(R.string.no_camera, failure = true)
                 move()
             }
         }
@@ -285,9 +287,22 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
             route(content, picking.origin)
             return
         }
-        // A mini program code that could not be read is offered to WeChat as its picture.
-        val crop = (code.found as? Found.Located)?.crop(picking.frame.bitmap)
-        if (crop != null) showMiniCode(crop, picking.origin) else resume()
+        val located = code.found as? Found.Located
+        if (located == null) {
+            resume()
+            return
+        }
+        // A mini program code that could not be read is offered to WeChat as its picture, cut off the
+        // main thread, since the frame may be an image of 3000 pixels a side. The picker stays until
+        // the picture is cut, and a pick or a close made meanwhile goes first.
+        viewModelScope.launch {
+            val crop = withContext(Dispatchers.Default) { picking.frame.read(located::crop) }
+            when {
+                _phase.value !== picking -> crop?.recycle()
+                crop != null -> showMiniCode(crop, picking.origin)
+                else -> resume()
+            }
+        }
     }
 
     /** Back to scanning from the picker, unless the picker is already leaving after a pick. */
@@ -415,8 +430,21 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         message(R.string.reset_done)
     }
 
-    fun message(@StringRes text: Int) {
-        _events.trySend(ScanEvent.Message(text))
+    /**
+     * Back to scanning, asked from outside the scanner, as by the Quick Settings tile. A card that
+     * shows slides away first, as when the user closes it, and scanning resumes once it has closed.
+     */
+    fun scanAsked() {
+        when (val phase = _phase.value) {
+            Phase.Scanning -> Unit
+            // A card not built yet has no sheet to slide away.
+            is Phase.Showing -> if (card.value != null) move(phase.copy(closing = true)) else resume()
+            else -> resume()
+        }
+    }
+
+    private fun message(@StringRes text: Int, failure: Boolean = false) {
+        _events.trySend(ScanEvent.Message(text, failure))
     }
 
     fun decodeImage(uri: Uri) {
@@ -436,11 +464,11 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
             }
             when (scan) {
                 StillScan.Unreadable -> {
-                    message(R.string.image_unreadable)
+                    message(R.string.image_unreadable, failure = true)
                     resume()
                 }
                 StillScan.Empty -> {
-                    message(R.string.no_code_found)
+                    message(R.string.no_code_found, failure = true)
                     resume()
                 }
                 is StillScan.LocatedMini -> showMiniCode(scan.crop, Origin.IMAGE)

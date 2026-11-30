@@ -316,9 +316,14 @@ private fun CodeTile(code: SheetCode, selected: Boolean, onClick: () -> Unit) {
         effects,
         label = "tile-container",
     )
-    // The border is always drawn and fades with the fill on the same spec, so the two parts of the
-    // tile change together. It fades through the primary colour made clear, so no other hue shows
-    // on the way.
+    val contentColor by animateColorAsState(
+        if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+        effects,
+        label = "tile-content",
+    )
+    // The border is always drawn and fades with the fill and the content on the same spec, so the
+    // parts of the tile change together. It fades through the primary colour made clear, so no other
+    // hue shows on the way.
     val primary = MaterialTheme.colorScheme.primary
     val borderColor by animateColorAsState(
         if (selected) primary else primary.copy(alpha = 0f),
@@ -330,6 +335,7 @@ private fun CodeTile(code: SheetCode, selected: Boolean, onClick: () -> Unit) {
         onClick = onClick,
         shape = MaterialTheme.shapes.largeIncreased,
         color = container,
+        contentColor = contentColor,
         border = BorderStroke(2.dp, borderColor),
         modifier = Modifier.width(TILE_WIDTH),
     ) {

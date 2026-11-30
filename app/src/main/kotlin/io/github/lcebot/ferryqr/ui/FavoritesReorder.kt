@@ -5,7 +5,6 @@ package io.github.lcebot.ferryqr.ui
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.AnimationVector
-import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.TwoWayConverter
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.foundation.gestures.scrollBy
@@ -95,15 +94,10 @@ internal class DropZone<T, V : AnimationVector>(converter: TwoWayConverter<T, V>
     /** Where the zone is drawn, or null before it has been put anywhere. */
     val drawnAt: T? get() = place.takeIf { it.placed }?.value?.value
 
-    /** Stops the zone where it is drawn, and says where that is. */
-    fun stop(): T {
-        place.stopAnimating()
-        return place.value.value
-    }
-
     /**
      * Has the zone start in the next landing place it is given rather than glide there, for a new
-     * favorite picked up, whose place has nothing to do with the last one's.
+     * favorite picked up, whose place has nothing to do with the last one's, as rows and tiles alike
+     * start it.
      */
     fun restart() {
         restarts++
@@ -219,20 +213,16 @@ internal fun ReorderAutoScroll(listState: LazyListState, session: FavoriteDragSe
  * a neighbour once its middle crosses the neighbour's. It sets its dragged look down as the finger
  * lifts and stays above its neighbours, as [entryLifted] raises it, only until it lands, so letting
  * go answers at once. Its slot, where it will land, shows the [zone] the tiles show for a tile in
- * hand, once the row has moved, and the zone fades as the row settles into it, which it does on the
- * spec [settleSpec] gives as it is let go. Each favorite row takes its drawing from [rowModifier]
- * and what picks it up from [gripOf].
+ * hand, once the row has moved, and the zone fades as the row settles into it. Each favorite row
+ * takes its drawing from [rowModifier], and what picks it up from [rememberFavoriteGrip] with this
+ * as its layout, as a tile does with the tiles'.
  */
 @Stable
 internal class ListDragLayout(
     private val listState: LazyListState,
     private val session: FavoriteDragSession,
     private val items: HistoryItems,
-    private val settleSpec: () -> FiniteAnimationSpec<Rect>,
 ) : FavoriteDragLayout {
-    /** What picks up each favorite row, made once per favorite and kept while it is one. */
-    private val grips = HashMap<String, FavoriteGrip>()
-
     /**
      * Where the slot of the row in hand is, in a measure of its own that moves by the distance its
      * slot moves each time the order changes, which the zone glides along.
@@ -242,9 +232,6 @@ internal class ListDragLayout(
 
     /** Marks where the row in hand lands. */
     val zone = DropZone(Float.VectorConverter, 0f)
-
-    /** Whether the zone shows: once the row in hand has moved, until the finger lets it go. */
-    val zoneShown: Boolean get() = session.active && session.zoneShown(this)
 
     /** The row of the favorite [text] among [this], laid out in view, or null. */
     private fun List<LazyListItemInfo>.rowOf(text: String): LazyListItemInfo? {
@@ -280,22 +267,6 @@ internal class ListDragLayout(
             )
     }
 
-    /**
-     * What picks up the row of the favorite [key], the same each time it is asked for, so the row
-     * skips composing again while its reordering has not changed.
-     */
-    fun gripOf(key: String): FavoriteGrip = grips.getOrPut(key) {
-        FavoriteGrip(key, session, this, alongList = true, settleSpec = settleSpec)
-    }
-
-    /** Lets go of what picks up the rows of entries outside [favorites], the favorites' contents. */
-    fun keepGrips(favorites: Set<String>) {
-        grips.keys.retainAll(favorites)
-    }
-
-    /** Whether the row of the favorite [key] takes the dragged look: in hand while the list's mode is on. */
-    fun isLifted(key: String): Boolean = session.active && session.hand == key
-
     /** A row is drawn apart from its place in the list, so its place is where it is drawn from. */
     override fun place(key: String, order: List<String>): Rect = Rect.Zero
 
@@ -303,9 +274,9 @@ internal class ListDragLayout(
     override fun drawnAt(key: String): Rect? = null
 
     override fun pickedUp(key: String, fresh: Boolean) {
-        // A new row's slot is measured from where the zone stands, so it does not glide over from the
-        // slot of the row before.
-        if (fresh) landing = zone.stop()
+        // A new row's zone starts in its slot, as a new tile's does, rather than gliding over from
+        // the slot of the row before.
+        if (fresh) zone.restart()
     }
 
     /**

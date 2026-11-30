@@ -171,8 +171,7 @@ private fun TileSlot(
     val showSpec = motion.defaultEffectsSpec<Float>()
     val growSpec = motion.defaultSpatialSpec<Float>()
     val laidOut by rememberUpdatedState(arrangement)
-    val settle by rememberUpdatedState(settleSpec)
-    val grip = remember(tile, session, board) { FavoriteGrip(tile, session, board, alongList = false) { settle() } }
+    val grip = rememberFavoriteGrip(tile, session, board, alongList = false, settle = settleSpec)
     val visible = tileVisible(tile, gone, session, arrangement, rowsShown)
     val magnet = rememberMagnet(list, tile, detachAt, NEAR_TILE_SHARE) { pull -> board.relation(pull, tile, laidOut) }
     val swipe = rememberEntrySwipe(
@@ -186,14 +185,18 @@ private fun TileSlot(
         leavesOnFavorite = true,
         listed = !gone,
         swipe = record.swipe,
+        // The tiles keep a gone tile where it was until its swipe hides it, so the swipe's fade is
+        // the one a tile swiped away takes.
+        containerFades = false,
     )
     val presence = list.departures.presenceOf(tile)
     val hidden = swipe.hidden
     LaunchedEffect(visible, gone, presence, hidden) {
         when {
             // One swiped away has left the screen, and its swipe hides it once what it showed
-            // behind it has faded. Deleted, it waits there while undoing can bring it back; taken
-            // out of the favorites, it goes.
+            // behind it has faded at its last place, the only fade it takes, as the tiles around it
+            // close the gap. Deleted, it waits there while undoing can bring it back; taken out of
+            // the favorites, it goes.
             gone && swipe.acting && presence != Presence.Returning ->
                 if (hidden && presence == Presence.Normal) board.forget(record)
             // Brought back by undo, it flies back into its place in its turn, in view at once rather
@@ -247,8 +250,8 @@ private fun TileSlot(
             // Kept with the tile, so one fading out still shows its name.
             names = rememberNames(entry, listed),
             shape = shape,
-            lifted = session.hand == tile,
-            raised = swipe.engaged,
+            lifted = session.isHeld(tile),
+            raised = swipe.raised,
             // While a tile is in hand, a tap opens nothing, neither a second finger's nor the lifting
             // of the finger that picked this one up without moving it, which the tile sees before
             // its pick-up sets it down and so while the favorite in hand is still in progress.
@@ -273,7 +276,8 @@ private val ALL_INNER = SegmentCorners(topStart = false, topEnd = false, bottomS
 /**
  * One favorite as a tile: its icon, and its name over its kind, as [names] give them, in
  * the list item's own padding, colours, press shape and dragged look, with the avatar and title a
- * history row has. While [raised], swiped, it takes the raised elevation a swiped row takes too.
+ * history row has. While [raised], held by a finger or flying off, it takes the raised elevation a
+ * swiped row takes too.
  */
 @Composable
 private fun FavoriteTile(

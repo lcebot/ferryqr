@@ -34,7 +34,6 @@ import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -177,10 +176,11 @@ internal class EntryActions(
 internal val RAISED_ELEVATION: Dp get() = ListItemDefaults.elevation().draggedElevation
 
 /**
- * The elevation of a row's or a tile's list item. While [raised], held apart by its swipe, it takes
- * [RAISED_ELEVATION], so its shadow keeps it apart from the entries of the same colour it passes
- * over. A lifted entry takes the dragged elevation, which is the same, so a swipe and a lift never
- * pull it two ways; the list item moves between its elevations on its own spatial motion.
+ * The elevation of a row's or a tile's list item. While [raised], as its swipe tells
+ * [EntrySwipe.raised], it takes [RAISED_ELEVATION], so its shadow keeps it apart from the entries of
+ * the same colour it passes over. A lifted entry takes the dragged elevation, which is the same, so a
+ * swipe and a lift never pull it two ways; the list item moves between its elevations on its own
+ * spatial motion.
  */
 internal fun entryElevation(raised: Boolean): ListItemElevation =
     ListItemDefaults.elevation(elevation = if (raised) RAISED_ELEVATION else 0.dp)
@@ -212,7 +212,9 @@ internal class EntryMenuState {
 /**
  * Whether an entry is drawn above its neighbours, a row above the rows and a tile above the tiles:
  * while its swipe holds it apart, and while it is in hand in [session] or gliding into its place,
- * so its raised shadow falls over what it passes rather than under it.
+ * so its raised shadow falls over what it passes rather than under it. Its raised look is set down
+ * as it heads home, as [EntrySwipe.raised] and a favorite let go both tell, while it stays above
+ * until it is back, so its shadow has settled before it is drawn among the others again.
  */
 internal fun entryLifted(swipe: EntrySwipe, session: FavoriteDragSession, key: String): Boolean =
     swipe.engaged || session.isMoving(key)
@@ -227,8 +229,8 @@ internal fun entryLifted(swipe: EntrySwipe, session: FavoriteDragSession, key: S
  * of the page the entry's tap, long press, swipe and pick-up all belong to. The entry's [menu] opens
  * where the touch went down, while [menuShown]. [modifier] comes before the swipe's gestures and
  * [gestures] after them, so the entry's own gestures see each touch before the swipe does.
- * [swipeEnabled] is false where the entry takes no swipes; it takes none either while the page's
- * other operations refuse its touch one.
+ * [swipeEnabled] is false where the entry takes no swipes; a swipe the page's other operations
+ * refuse is refused as its drag starts, as [entrySwipe] weighs it.
  */
 @Composable
 internal fun SwipeableEntry(
@@ -245,9 +247,6 @@ internal fun SwipeableEntry(
     menuShown: Boolean = true,
     content: @Composable () -> Unit,
 ) {
-    // Derived, so the entry is composed again only as its own answer changes rather than on every
-    // touch anywhere on the page.
-    val free by remember(touch) { derivedStateOf { touch.maySwipe } }
     Box(
         modifier
             .layout { measurable, constraints ->
@@ -257,7 +256,7 @@ internal fun SwipeableEntry(
                 layout(placeable.width, placeable.height) { if (!swipe.hidden) placeable.place(0, 0) }
             }
             .trackTouch(touch) { menu.at = it }
-            .entrySwipe(swipe, touch, swipeEnabled && free)
+            .entrySwipe(swipe, touch, swipeEnabled)
             .then(gestures),
     ) {
         SwipeBackground(

@@ -65,7 +65,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -88,6 +87,16 @@ import io.github.lcebot.ferryqr.dispatch.Dispatcher
 import kotlin.math.abs
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+
+/** The scanner's page behind the camera's picture, black in both themes. */
+private val PAGE_COLOR = Color.Black
+
+/** The levels of the scanner's surfaces under the system bars, in the order they are drawn. */
+internal object ScannerLayers {
+    const val PAGE = 0
+    const val PICTURE = 1
+    const val PICKER = 2
+}
 
 /** The smallest a control label shrinks to before it is cut short. */
 private val MIN_LABEL_SIZE = 9.sp
@@ -112,17 +121,15 @@ fun ScanScreen(vm: ScanViewModel, onOpenHistory: () -> Unit, onOpenGenerator: ()
 
     val haptics = rememberHaptics()
     // Outcomes are felt as the scanner tells of them, once each, so a page made again never plays
-    // them a second time. Messages the scanner sends by itself, such as an image without a code,
-    // mark a failure with a haptic of their own; an action's message follows the haptic its button
-    // already gave. A newer message takes the place of the one showing.
+    // them a second time. A failure the scanner tells of by itself, such as an image without a code,
+    // has a haptic of its own; an action's message follows the haptic its button already gave. A
+    // newer message takes the place of the one showing.
     LaunchedEffect(vm) {
         var showing: Job? = null
         vm.events.collect { event ->
             when (event) {
                 is ScanEvent.Message -> {
-                    when (event.text) {
-                        R.string.no_code_found, R.string.image_unreadable, R.string.no_camera -> haptics.reject()
-                    }
+                    if (event.failure) haptics.reject()
                     showing?.cancel()
                     showing = launch { snackbar.showLatest(context.getString(event.text)) }
                 }
@@ -164,6 +171,9 @@ fun ScanScreen(vm: ScanViewModel, onOpenHistory: () -> Unit, onOpenGenerator: ()
     val pageEffects = MaterialTheme.motionScheme.slowEffectsSpec<Float>()
 
     val camera = rememberCameraPermission(activity)
+    // The page is black under the bars wherever the camera's picture does not show, as while the
+    // camera waits for permission; the picture and the picker lie over it as they show.
+    UnderBars(ScannerLayers.PAGE, { PAGE_COLOR.brightness() })
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         uri?.let(vm::decodeImage)
     }
@@ -174,7 +184,7 @@ fun ScanScreen(vm: ScanViewModel, onOpenHistory: () -> Unit, onOpenGenerator: ()
         // picker covers them, they leave the semantics tree, so a screen reader reads only the picker.
         Scaffold(
             modifier = if (phase is Phase.Picking) Modifier.clearAndSetSemantics {} else Modifier,
-            containerColor = Color.Black,
+            containerColor = PAGE_COLOR,
             snackbarHost = { SnackbarHost(snackbar) },
             topBar = {
                 Row(
@@ -353,6 +363,7 @@ fun ScanScreen(vm: ScanViewModel, onOpenHistory: () -> Unit, onOpenGenerator: ()
             shown?.let { card ->
                 ResultSheet(
                     card = card,
+                    closing = showing.closing,
                     // The scanner has done its part once another app took over.
                     onClosed = { reason -> if (reason == CloseReason.HANDOFF) activity.finish() else vm.resume() },
                 )
@@ -455,19 +466,8 @@ private fun TorchButton(checked: Boolean, onCheckedChange: (Boolean) -> Unit, mo
  */
 @Composable
 private fun StatusPill(@StringRes text: Int, modifier: Modifier = Modifier) {
-    val fade = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
-    val resize = MaterialTheme.motionScheme.fastSpatialSpec<Size>()
     PillSurface(modifier) {
-        // Centred in the pill as it takes the new hint's size, so neither hint moves inside it.
-        AnimatedContent(
-            targetState = text,
-            modifier = Modifier.animateSize(resize, Alignment.Center),
-            transitionSpec = { (fadeIn(fade) togetherWith fadeOut(fade)) using null },
-            contentAlignment = Alignment.Center,
-            label = "hint",
-        ) { shown ->
-            PillText(stringResource(shown))
-        }
+        CrossfadeLabel(text, label = "hint") { shown -> PillText(stringResource(shown)) }
     }
 }
 

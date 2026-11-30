@@ -5,7 +5,6 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Build
-import android.util.LruCache
 import androidx.core.content.ContextCompat
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
@@ -32,13 +31,11 @@ private const val LONG_LABEL = 25
 private const val FALLBACK_CONTAINER = 0xFFEADDFF.toInt()
 private const val FALLBACK_ON_CONTAINER = 0xFF21005D.toInt()
 
-/** Room for the icons of every kind the shortcuts and pinned favorites show at once. */
-private const val ICONS_KEPT = 16
-
 /**
- * Offers the favorites the user chose as app shortcuts, in the order of the favorites. Shortcuts
- * the user dragged onto the home screen cannot be removed by the app, so pinned shortcuts to entries
- * that are not favorites are disabled, and the system explains why when one is tapped.
+ * Offers the favorites the user chose as app shortcuts, ranked in the order of the favorites, which
+ * the launcher shows them in, whenever each became a shortcut. Shortcuts the user dragged onto the
+ * home screen cannot be removed by the app, so pinned shortcuts to entries that are not favorites
+ * are disabled, and the system explains why when one is tapped.
  */
 object FavoriteShortcuts {
 
@@ -61,7 +58,7 @@ object FavoriteShortcuts {
     fun update(context: Context, favorites: List<HistoryEntry>): Boolean {
         return try {
             val settings = AppSettings.of(context)
-            val dynamic = favorites.filter { it.shortcut }.take(MAX).mapIndexed { rank, entry -> shortcut(context, settings, entry, rank) }
+            val dynamic = favorites.filter { it.shortcut }.mapIndexed { rank, entry -> shortcut(context, settings, entry, rank) }
             var applied = ShortcutManagerCompat.setDynamicShortcuts(context, dynamic)
             val dynamicById = dynamic.associateBy { it.id }
             val byId = favorites.associateBy { idOf(it.text) }
@@ -103,7 +100,7 @@ object FavoriteShortcuts {
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         val history = Intent(context, HistoryActivity::class.java)
             .setAction(ACTION_SHOW)
-            .putExtra(EXTRA_ENTRY, savedForm(entry, settings))
+            .putExtra(EXTRA_ENTRY, savedForm(entry.content, settings))
         val builder = ShortcutInfoCompat.Builder(context, idOf(entry.text))
             .setShortLabel(title.shortened(SHORT_LABEL))
             .setLongLabel(title.shortened(LONG_LABEL))
@@ -112,15 +109,6 @@ object FavoriteShortcuts {
         if (rank != null) builder.setRank(rank)
         return builder.build()
     }
-
-    /** An icon as it is drawn: the glyph, its colours, and the size in pixels it is drawn at. */
-    private data class IconKey(val glyphRes: Int, val container: Int, val onContainer: Int, val size: Int)
-
-    /**
-     * Icons already drawn, so bringing the shortcuts in line draws only those of new kinds, or of
-     * new colours as the wallpaper changes them, rather than every icon again.
-     */
-    private val icons = LruCache<IconKey, IconCompat>(ICONS_KEPT)
 
     /**
      * The container and glyph colours the icons are drawn in: from Android 12 the system's accent,
@@ -132,17 +120,16 @@ object FavoriteShortcuts {
         FALLBACK_CONTAINER to FALLBACK_ON_CONTAINER
     }
 
-    /** The kind's glyph on a tonal container, the way the system draws its own shortcut icons. */
+    /**
+     * The kind's glyph on a tonal container, the way the system draws its own shortcut icons. Each is
+     * drawn as it is asked for: drawing is cheap next to the calls that hand it to the system, and
+     * icons kept for the next time would hold launcher-size bitmaps for the life of the process.
+     */
     private fun icon(context: Context, glyphRes: Int): IconCompat {
         val (container, onContainer) = iconColors(context)
         val density = context.resources.displayMetrics.density
         val size = (ICON_DP * density).roundToInt()
-        val key = IconKey(glyphRes, container, onContainer, size)
-        return icons.get(key) ?: draw(context, key, (GLYPH_DP * density).roundToInt()).also { icons.put(key, it) }
-    }
-
-    private fun draw(context: Context, key: IconKey, glyphSize: Int): IconCompat {
-        val (glyphRes, container, onContainer, size) = key
+        val glyphSize = (GLYPH_DP * density).roundToInt()
         val bitmap = createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         canvas.drawColor(container)

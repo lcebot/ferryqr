@@ -120,11 +120,7 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
     // a list item's, so all three arrive together. Rows, tiles, Back and Done all read it as they
     // let go, so what is remembered once still settles on the theme's latest spring.
     val settle by rememberUpdatedState(MaterialTheme.motionScheme.defaultSpatialSpec<Rect>())
-    val listDrag = remember(listState, favoriteDrag, historyItems) {
-        ListDragLayout(listState, favoriteDrag, historyItems) { settle }
-    }
-    // An entry that stops being a favorite has no row to reorder, so what picked its row up goes with it.
-    LaunchedEffect(listDrag, favoritesByKey) { listDrag.keepGrips(favoritesByKey.keys) }
+    val listDrag = remember(listState, favoriteDrag, historyItems) { ListDragLayout(listState, favoriteDrag, historyItems) }
     // The count and the clear button are small parts of the bar, while what shows below it is the
     // whole page.
     val barFade = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
@@ -252,7 +248,7 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
                     }
 
                     ReorderAutoScroll(listState, favoriteDrag, padding.calculateBottomPadding())
-                    FollowDropZone(listDrag.zone, listDrag.zoneShown) { listDrag.landing }
+                    FollowDropZone(listDrag.zone, favoriteDrag.zoneShown(listDrag)) { listDrag.landing }
 
                     val hasFavorites = favorites.isNotEmpty()
                     val pageItems = remember(historyItems, hasFavorites, section, groups) { historyItems.build(hasFavorites, section, groups) }
@@ -332,6 +328,9 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
                                     val presence = magnetic.departures.presenceOf(entry.text)
                                     val moving = animateRow(itemsMove, swipe.showsAtOnce(presence))
                                     val favorite = item.favorite
+                                    val grip = if (!favorite) null else {
+                                        rememberFavoriteGrip(entry.text, favoriteDrag, listDrag, alongList = true) { settle }
+                                    }
                                     EntryRow(
                                         entry = entry,
                                         listed = lists?.namesOf(entry),
@@ -344,8 +343,8 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
                                         swipe = swipe,
                                         modifier = if (favorite) listDrag.rowModifier(entry.text, item.index, item.count, moving) else moving,
                                         reordering = favorite && favoriteDrag.active,
-                                        lifted = favorite && listDrag.isLifted(entry.text),
-                                        grip = if (favorite) listDrag.gripOf(entry.text) else null,
+                                        lifted = favorite && favoriteDrag.isHeld(entry.text),
+                                        grip = grip,
                                     )
                                 }
                             }
@@ -398,7 +397,9 @@ private fun HistoryCount(count: Int, fade: FiniteAnimationSpec<Float>) {
  * Rows and headers fade in and out and slide to their new places with the theme's motion while
  * they [move]; otherwise they take their places at once. A row that [showsAtOnce], as its swipe
  * tells, such as one flying back into its place once undo brought it back, is in view as it comes
- * rather than fading in.
+ * rather than fading in. A row its swipe takes away fades out at its last place on this fade alone,
+ * as the rows around it close the gap, since its swipe leaves the fade to the list, as
+ * [SwipeSetup.containerFades] tells.
  *
  * An item that stops moving loses the whole modifier rather than only its placement spec: the list
  * carries a slide under way on with the spec it started with, and ends it only for an item left

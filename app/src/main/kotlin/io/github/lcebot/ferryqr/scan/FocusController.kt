@@ -107,10 +107,10 @@ class FocusController(private val target: CameraTarget) {
     private var sceneAtTap: IntArray? = null
 
     /**
-     * Focuses and meters on [region] of the upright frame. The metering point factory expects the
-     * sensor-oriented buffer, so the region's centre is turned back by [rotationDegrees].
+     * Focuses and meters on [region] of a frame's [width] by [height] crop of the camera's buffer,
+     * in the buffer's own orientation, which the metering point factory expects.
      */
-    fun focusOn(region: Rect, frameWidth: Int, frameHeight: Int, rotationDegrees: Int) {
+    fun focusOn(region: Rect, width: Int, height: Int) {
         val cam = camera ?: return
         val now = SystemClock.elapsedRealtime()
         if (now - lastFocusAt < FOCUS_INTERVAL_MS) return
@@ -122,15 +122,9 @@ class FocusController(private val target: CameraTarget) {
             if (!letGo(at, cancel = false)) return
         }
         lastFocusAt = now
-        val u = region.exactCenterX() / frameWidth
-        val v = region.exactCenterY() / frameHeight
-        val (x, y) = when ((rotationDegrees % 360 + 360) % 360) {
-            90 -> v to 1f - u
-            180 -> 1f - u to 1f - v
-            270 -> 1f - v to u
-            else -> u to v
-        }
-        val size = max(region.width().toFloat() / frameWidth, region.height().toFloat() / frameHeight).coerceIn(0.05f, 0.5f)
+        val x = region.exactCenterX() / width
+        val y = region.exactCenterY() / height
+        val size = max(region.width().toFloat() / width, region.height().toFloat() / height).coerceIn(0.05f, 0.5f)
         val point = SurfaceOrientedMeteringPointFactory(1f, 1f).createPoint(x.coerceIn(0f, 1f), y.coerceIn(0f, 1f), size)
         val action = FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE)
             .setAutoCancelDuration(FOCUS_HOLD_S, TimeUnit.SECONDS)
@@ -242,24 +236,14 @@ class FocusController(private val target: CameraTarget) {
 
 /** The average brightness of each cell of a [SCENE_GRID] grid over the luma plane, from a few samples per cell. */
 private fun sceneOf(image: ImageProxy): IntArray {
-    val plane = image.planes[0]
-    val buffer = plane.buffer
+    val plane = lumaPlane(image)
     val crop = image.cropRect
     val cellWidth = crop.width() / SCENE_GRID
     val cellHeight = crop.height() / SCENE_GRID
-    val samples = CELL_SAMPLES
     return IntArray(SCENE_GRID * SCENE_GRID) { cell ->
         val left = crop.left + (cell % SCENE_GRID) * cellWidth
         val top = crop.top + (cell / SCENE_GRID) * cellHeight
-        var sum = 0
-        for (j in 0 until samples) {
-            val y = top + (2 * j + 1) * cellHeight / (2 * samples)
-            for (i in 0 until samples) {
-                val x = left + (2 * i + 1) * cellWidth / (2 * samples)
-                sum += buffer.get(y * plane.rowStride + x * plane.pixelStride).toInt() and 0xFF
-            }
-        }
-        sum / (samples * samples)
+        meanLuma(Rect(left, top, left + cellWidth, top + cellHeight), CELL_SAMPLES, CELL_SAMPLES, plane)
     }
 }
 

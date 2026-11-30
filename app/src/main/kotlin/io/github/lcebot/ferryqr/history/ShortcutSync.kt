@@ -104,7 +104,8 @@ internal class ShortcutSync(private val context: Context, private val entries: S
 
     /**
      * What the app shortcuts show of [entries], which brings them in line only when it changes: the
-     * shortcut favorites in their order, each by its content, short title and kind, and every
+     * shortcut favorites in the order of the favorites, which the launcher ranks them by, so moving
+     * one past another reorders them there too, each by its content, short title and kind; and every
      * favorite by what names it, which decides the pinned shortcuts that stay enabled and how they
      * are labelled. When a favorite was made or how the favorites around the shortcuts are ordered
      * changes nothing shown, so neither counts.
@@ -112,7 +113,7 @@ internal class ShortcutSync(private val context: Context, private val entries: S
     private fun shortcutView(entries: List<HistoryEntry>): ShortcutView {
         val favorites = HistoryStore.favoritesOf(entries)
         return ShortcutView(
-            shortcuts = favorites.filter { it.shortcut }.take(FavoriteShortcuts.MAX).map { entry ->
+            shortcuts = favorites.filter { it.shortcut }.map { entry ->
                 val names = entry.content.names(context, entry.label)
                 ShortcutFace(entry.text, names.shortTitle, names.kind)
             },

@@ -86,6 +86,9 @@ internal fun EntryRow(
         onDelete = actions.onDelete,
         onFavorite = actions.onFavorite,
         swipe = swipe,
+        // The list fades out a row that has left its items at its last place as the rows around it
+        // close the gap, so that fade is the one a row swiped away takes.
+        containerFades = true,
     )
     // What a swipe shows behind the row takes the row's own shape, rounding with it as it is pulled
     // and comes loose, so it matches the corners of the neighbours that round toward it.
@@ -99,7 +102,7 @@ internal fun EntryRow(
         actions = actions,
         touch = touch,
         // Drawn above the rows around it while lifted, as a tile is above the tiles, so its raised
-        // shadow falls over the row after it rather than under it.
+        // shadow falls over the row after it rather than under it until the shadow has settled.
         modifier = modifier.zIndex(if (entryLifted(swipe, session, entry.text)) 1f else 0f),
         // A favorite gliding into its place is the drag session's until it lands, as a tile is.
         swipeEnabled = !reordering && !session.isMoving(entry.text),
@@ -112,7 +115,7 @@ internal fun EntryRow(
             onClick = touch.unlessBusy { if (!reordering) actions.onOpen(entry) },
             onLongClick = if (reordering) null else touch.unlessBusy { menu.expanded = true },
             interactionSource = rememberLiftedInteraction(lifted),
-            raised = swipe.engaged,
+            raised = swipe.raised,
             reordering = reordering,
             grip = held,
             touch = touch,
@@ -121,9 +124,9 @@ internal fun EntryRow(
 }
 
 /**
- * [listed] is the names the history lists show [entry] by. While [raised], swiped, the row takes the
- * raised elevation a swiped tile takes too. A favorite row shows its drag handle at its end while
- * [reordering], which picks it up by [touch] through [grip].
+ * [listed] is the names the history lists show [entry] by. While [raised], held by a finger or flying
+ * off, the row takes the raised elevation a swiped tile takes too. A favorite row shows its drag
+ * handle at its end while [reordering], which picks it up by [touch] through [grip].
  */
 @Composable
 private fun EntryItem(

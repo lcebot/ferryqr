@@ -22,6 +22,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -56,11 +57,13 @@ import kotlinx.coroutines.withContext
 
 /**
  * A result card in a sheet of its own, which shows what the card's actions report. [onClosed]
- * follows once the sheet has closed, dismissed or after another app took over.
+ * follows once the sheet has closed, dismissed or after another app took over. Once [closing], the
+ * sheet slides away as when dismissed, for a close asked from outside it.
  */
 @Composable
-fun ResultSheet(card: ResultCard, onClosed: (CloseReason) -> Unit) {
-    CardSheet(onClosed = onClosed) { onAction, onMessage, _ ->
+fun ResultSheet(card: ResultCard, closing: Boolean = false, onClosed: (CloseReason) -> Unit) {
+    CardSheet(onClosed = onClosed) { onAction, onMessage, onClose ->
+        if (closing) LaunchedEffect(Unit) { onClose() }
         ResultCardContent(
             card = card,
             onAction = onAction,

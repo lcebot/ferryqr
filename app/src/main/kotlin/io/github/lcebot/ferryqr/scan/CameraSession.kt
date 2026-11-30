@@ -33,7 +33,6 @@ import androidx.lifecycle.Observer
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlin.math.abs
-import kotlin.math.floor
 import kotlin.math.ln
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -195,7 +194,10 @@ internal class ScannerCamera(zxing: ZxingEngine, wechat: WeChatEngine, report: (
     private val target = CameraTarget()
     private val autoZoom = AutoZoom(target)
     val focus = FocusController(target)
-    val analyzer = LiveAnalyzer(zxing, wechat, autoZoom, focus, report)
+
+    /** The picture under the system bars, which the viewfinder's screen tones the bars' icons by. */
+    val bars = BarSampler()
+    val analyzer = LiveAnalyzer(zxing, wechat, autoZoom, focus, bars, report)
     private val stills = StillTaker(analyzer)
     val torch = Torch(target)
 
@@ -419,15 +421,7 @@ internal class ScannerCamera(zxing: ZxingEngine, wechat: WeChatEngine, report: (
      * the next scan. Returns whether the zoom passed a whole ratio, where logical cameras tend to
      * switch lenses.
      */
-    fun pinch(factor: Float): Boolean {
-        if (!showing) return false
-        val bound = target.camera ?: return false
-        val state = bound.cameraInfo.zoomState.value ?: return false
-        autoZoom.onUserZoom()
-        val next = (state.zoomRatio * factor).coerceIn(state.minZoomRatio, state.maxZoomRatio)
-        bound.cameraControl.setZoomRatio(next)
-        return floor(next) != floor(state.zoomRatio)
-    }
+    fun pinch(factor: Float): Boolean = showing && autoZoom.pinch(factor)
 
     /**
      * Points the camera as a new scan starts: back at the base zoom, which with [force] it returns to

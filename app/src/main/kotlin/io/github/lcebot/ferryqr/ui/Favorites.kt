@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
@@ -26,17 +25,14 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.Saver
-import androidx.compose.runtime.saveable.listSaver
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -49,6 +45,9 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.lcebot.ferryqr.FavoriteNaming
+import io.github.lcebot.ferryqr.FavoriteNamingModel
+import io.github.lcebot.ferryqr.NamingHost
 import io.github.lcebot.ferryqr.R
 import io.github.lcebot.ferryqr.dispatch.ReadContent
 import io.github.lcebot.ferryqr.history.FavoriteRequest
@@ -103,25 +102,22 @@ fun FavoriteToggle(
     }
 }
 
-/** Content waiting to be named as it becomes a favorite, and the name the dialog starts from. */
-internal class FavoriteNaming(val text: String, val format: String, val initialName: String)
-
-/** Kept across a configuration change, so a dialog open on a page that is created again stays open. */
-private val FavoriteNamingSaver: Saver<FavoriteNaming?, Any> = listSaver(
-    save = { naming -> naming?.let { listOf(it.text, it.format, it.initialName) }.orEmpty() },
-    restore = { saved -> if (saved.size == 3) FavoriteNaming(saved[0], saved[1], saved[2]) else null },
-)
+/**
+ * Where the page keeps content waiting to be named as it becomes a favorite: the history view
+ * model's dialogs on the history page, a [FavoriteNamingModel] on the others, see [ProvideFavoriteNaming].
+ */
+internal val LocalNamingHost = staticCompositionLocalOf<NamingHost> { error("No page keeps favorite naming here") }
 
 /**
  * Makes content a favorite or stops it being one through [HistoryStore.requestFavorite], with the
- * haptics of the outcome, and asks for the name in the dialog of [rememberFavoriteRequester] where
- * the store says so: the content becomes a favorite only once it has one.
+ * haptics of the outcome, and asks [host] for the dialog that names it where the store says so: the
+ * content becomes a favorite only once it has a name.
  */
 @Stable
 internal class FavoriteRequester(
     private val store: HistoryStore,
     private val haptics: Haptics,
-    private val naming: MutableState<FavoriteNaming?>,
+    private val host: NamingHost,
 ) {
     fun request(content: ReadContent, favorite: Boolean) =
         handle(content, favorite, store.requestFavorite(content, favorite))
@@ -131,8 +127,8 @@ internal class FavoriteRequester(
         handle(content, true, store.requestFavorite(content, true, askName = true))
 
     fun name(shown: FavoriteNaming, name: String) {
-        store.nameFavorite(ReadContent.of(shown.text, shown.format), name)
-        naming.value = null
+        store.nameFavorite(shown.content, name)
+        host.showNaming(null)
     }
 
     private fun handle(content: ReadContent, favorite: Boolean, outcome: FavoriteRequest) {
@@ -140,34 +136,50 @@ internal class FavoriteRequester(
             FavoriteRequest.Done -> haptics.toggle(favorite)
             is FavoriteRequest.NeedsName -> {
                 haptics.tap()
-                naming.value = FavoriteNaming(content.text, content.format, outcome.initialName)
+                host.showNaming(FavoriteNaming(content, outcome.initialName))
             }
         }
     }
 }
 
-/**
- * The one way the app's screens make content a favorite. It shows the dialog that names content as
- * it becomes a favorite while one is asked for: saving makes it one, under the name given or
- * showing its content when left blank, and cancelling leaves it as it was.
- */
+/** The one way the app's screens make content a favorite, naming it through the page's [LocalNamingHost]. */
 @Composable
 internal fun rememberFavoriteRequester(): FavoriteRequester {
     val context = LocalContext.current
     val haptics = rememberHaptics()
-    val naming = rememberSaveable(stateSaver = FavoriteNamingSaver) { mutableStateOf<FavoriteNaming?>(null) }
-    val requester = remember(context, haptics, naming) { FavoriteRequester(HistoryStore.get(context), haptics, naming) }
-    naming.value?.let { shown ->
-        RenameDialog(
-            current = shown.initialName,
-            onDismiss = { naming.value = null },
-            onRename = { name -> requester.name(shown, name) },
-            title = R.string.favorite_name_title,
-            confirm = R.string.favorite,
-            icon = R.drawable.ic_star,
-        )
+    val host = LocalNamingHost.current
+    return remember(context, haptics, host) { FavoriteRequester(HistoryStore.get(context), haptics, host) }
+}
+
+/**
+ * The dialog that names content as it becomes a favorite: saving makes it one, under the name given
+ * or showing its content when left blank, and cancelling leaves it as it was.
+ */
+@Composable
+internal fun FavoriteNamingDialog(naming: FavoriteNaming) {
+    val requester = rememberFavoriteRequester()
+    val host = LocalNamingHost.current
+    RenameDialog(
+        current = naming.initialName,
+        onDismiss = { host.showNaming(null) },
+        onRename = { name -> requester.name(naming, name) },
+        title = R.string.favorite_name_title,
+        confirm = R.string.favorite,
+        icon = R.drawable.ic_star,
+    )
+}
+
+/**
+ * Lets the [content] of a page without dialogs of its own to keep name favorites through [model],
+ * and shows its dialog while one is asked for.
+ */
+@Composable
+fun ProvideFavoriteNaming(model: FavoriteNamingModel, content: @Composable () -> Unit) {
+    CompositionLocalProvider(LocalNamingHost provides model) {
+        content()
+        val naming by model.naming.collectAsStateWithLifecycle()
+        naming?.let { FavoriteNamingDialog(it) }
     }
-    return requester
 }
 
 /** The star fills with a springy pop, so the change reads even at a glance. */
@@ -209,9 +221,9 @@ fun RenameDialog(
         haptics.confirm()
         onRename(name.text.toString())
     }
-    AlertDialog(
+    TonedAlertDialog(
         onDismissRequest = onDismiss,
-        icon = { Icon(painterResource(icon), contentDescription = null) },
+        icon = icon,
         title = { Text(stringResource(title)) },
         text = {
             // The dialog has a window of its own, and the keyboard only opens for a focused window.

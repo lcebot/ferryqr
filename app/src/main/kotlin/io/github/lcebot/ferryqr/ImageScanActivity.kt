@@ -21,6 +21,7 @@ import io.github.lcebot.ferryqr.scan.Found
 import io.github.lcebot.ferryqr.scan.thumbnail
 import io.github.lcebot.ferryqr.ui.FerryTheme
 import io.github.lcebot.ferryqr.ui.ImageScanSheet
+import io.github.lcebot.ferryqr.ui.ProvideFavoriteNaming
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -45,10 +46,12 @@ class ImageScanActivity : ComponentActivity() {
             return
         }
         val vm = ViewModelProvider(this)[ImageScanViewModel::class.java]
+        val naming = ViewModelProvider(this)[FavoriteNamingModel::class.java]
         vm.load(uri)
         setContent {
-            FerryTheme {
-                ImageScanSheet(vm, onClose = ::finish)
+            // The sheet's window is translucent over the app the image came from.
+            FerryTheme(seeThrough = true) {
+                ProvideFavoriteNaming(naming) { ImageScanSheet(vm, onClose = ::finish) }
             }
         }
     }

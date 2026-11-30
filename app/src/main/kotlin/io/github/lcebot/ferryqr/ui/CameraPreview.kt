@@ -18,6 +18,7 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -33,22 +34,18 @@ import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.lcebot.ferryqr.scan.CameraStatus
 import io.github.lcebot.ferryqr.scan.LAYERS_BLUR
 import io.github.lcebot.ferryqr.scan.ScannerCamera
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
-
-/**
- * The dimming over the frozen picture while a reset binds the camera again, at the opacity Material
- * gives a scrim. Frozen pictures are dimmed with the scheme's scrim role, which is black in both
- * themes and so darkens the camera's picture the same way whatever the theme.
- */
-internal const val RESET_SCRIM_ALPHA = 0.32f
 
 /**
  * The dimming over the frame the picker freezes, stronger than a reset's, since the picker's
@@ -86,6 +83,18 @@ internal fun CameraPreview(
     val scrim = MaterialTheme.colorScheme.scrim
     // The veil spans the whole viewfinder and moves on the scheme's slow springs.
     val slowEffects = MaterialTheme.motionScheme.slowEffectsSpec<Float>()
+
+    // The analysis thread samples the picture under the system bars from the strips they cover in
+    // this view, which fills the window, and the icons on them follow the picture as the veil shows it.
+    var viewSize by remember { mutableStateOf(IntSize.Zero) }
+    val strips = barStrips(viewSize)
+    SideEffect { camera.bars.strips = strips }
+    val luma = camera.bars.luma.collectAsStateWithLifecycle()
+    UnderBars(
+        ScannerLayers.PICTURE,
+        statusBar = { veil.brightness(luma.value.statusBar ?: 0f, scrim) },
+        navigationBar = { veil.brightness(luma.value.navigationBar ?: 0f, scrim) },
+    )
 
     LaunchedEffect(owner) {
         try {
@@ -138,7 +147,7 @@ internal fun CameraPreview(
     var tap by remember { mutableStateOf<FocusTap?>(null) }
     // A tap's place is in the view's own pixels, which run from the left edge whatever the layout
     // direction, so the focus box starts from the top left corner and moves by an absolute offset.
-    Box(modifier, contentAlignment = AbsoluteAlignment.TopLeft) {
+    Box(modifier.onSizeChanged { viewSize = it }, contentAlignment = AbsoluteAlignment.TopLeft) {
         surface?.let { shown ->
             CameraXViewfinder(
                 surfaceRequest = shown,
@@ -170,10 +179,11 @@ internal fun CameraPreview(
         Spacer(
             Modifier
                 .fillMaxSize()
+                // The layers [ViewfinderVeil.brightness] judges the bars by, in the order it lays them.
                 .drawWithContent {
                     drawRect(Color.Black, alpha = veil.cover)
                     drawContent()
-                    drawRect(scrim, alpha = RESET_SCRIM_ALPHA * veil.dim)
+                    drawRect(scrim, alpha = veil.scrimAlpha)
                 }
                 // The still has a layer of its own, so the blur takes only the picture, and the
                 // still fades as one with the copy that softens it where layers cannot blur. The

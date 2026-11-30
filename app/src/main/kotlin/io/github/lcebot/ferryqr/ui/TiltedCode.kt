@@ -3,22 +3,13 @@ package io.github.lcebot.ferryqr.ui
 
 import android.graphics.Bitmap
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
@@ -72,7 +63,6 @@ private fun bestTilt(width: Float, height: Float, ratio: Float, margin: Float): 
  */
 @Composable
 fun TiltedCode(code: Bitmap, area: DpSize, shape: Shape, modifier: Modifier, taps: Modifier = Modifier) {
-    val image = remember(code) { code.asImageBitmap() }
     val density = LocalDensity.current
     val margin = with(density) { CODE_BORDER.toPx() }
     val ratio = code.width.toFloat() / code.height
@@ -84,20 +74,7 @@ fun TiltedCode(code: Bitmap, area: DpSize, shape: Shape, modifier: Modifier, tap
     Layout(
         modifier = modifier,
         content = {
-            Box(
-                Modifier
-                    .graphicsLayer { rotationZ = -angle.value }
-                    .background(Color.White, shape)
-                    .padding(CODE_BORDER)
-            ) {
-                Image(
-                    bitmap = image,
-                    contentDescription = null,
-                    contentScale = ContentScale.FillBounds,
-                    filterQuality = FilterQuality.None,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
+            PlainCode(code, Modifier.graphicsLayer { rotationZ = -angle.value }, shape = shape, border = CODE_BORDER)
             // Over the card, so a ripple shows on top of it as on any other control.
             Spacer(taps)
         },

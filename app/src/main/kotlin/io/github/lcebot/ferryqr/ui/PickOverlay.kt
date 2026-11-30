@@ -3,6 +3,7 @@
 package io.github.lcebot.ferryqr.ui
 
 import android.graphics.Bitmap
+import android.graphics.RectF
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -45,11 +46,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.lerp
 import io.github.lcebot.ferryqr.PickCode
 import io.github.lcebot.ferryqr.R
 import io.github.lcebot.ferryqr.dispatch.Origin
 import io.github.lcebot.ferryqr.dispatch.ReadContent
 import io.github.lcebot.ferryqr.scan.Found
+import io.github.lcebot.ferryqr.scan.stripLuma
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
@@ -102,13 +105,15 @@ fun PickOverlay(
     }
     val haptics = rememberHaptics()
     val image = remember(frame) { frame.asImageBitmap() }
+    // A back gesture fades the overlay toward the scanner under it as it shrinks it.
+    fun opacity() = 1f - dim.value * 0.6f
     // The markers sit on the codes in the frame's own pixels, which run from the left edge whatever
     // the layout direction, so they start from the top left corner and move by absolute offsets.
     BoxWithConstraints(
         Modifier
             .fillMaxSize()
             .graphicsLayer {
-                alpha = 1f - dim.value * 0.6f
+                alpha = opacity()
                 scaleX = 1f - shrink.value * 0.08f
                 scaleY = 1f - shrink.value * 0.08f
             }
@@ -123,13 +128,31 @@ fun PickOverlay(
         val frameSize = IntSize(frame.width, frame.height)
         val viewSize = Size(viewWidth, viewHeight)
         val picture = if (origin == Origin.CAMERA) CenterCrop(frameSize, viewSize) else CenterFit(frameSize, viewSize)
+        // The frame is still, so how bright it shows under the bars is found once; where a whole
+        // image falls short of the strip, the black around it shows there instead.
+        val strips = barStrips(IntSize(constraints.maxWidth, constraints.maxHeight))
+        val underBars = remember(frame, picture.contentScale, strips) {
+            fun under(strip: RectF?): Float {
+                if (strip == null || strip.isEmpty) return 0f
+                val region = picture.toFrame(strip)
+                val shown = region.width() * region.height() * picture.scale * picture.scale / (strip.width() * strip.height())
+                return (frame.stripLuma(region) ?: 0f) * shown.coerceAtMost(1f)
+            }
+            strips?.let { under(it.statusBar) to under(it.navigationBar) } ?: (0f to 0f)
+        }
+        val scrim = MaterialTheme.colorScheme.scrim.copy(alpha = PICKER_SCRIM_ALPHA)
+        UnderBars(
+            ScannerLayers.PICKER,
+            statusBar = { under -> lerp(under, underBars.first.through(scrim), opacity()) },
+            navigationBar = { under -> lerp(under, underBars.second.through(scrim), opacity()) },
+        )
         val markerSize = CameraOverlayStyle.markerSize
         val half = with(LocalDensity.current) { markerSize.width.toPx() } / 2f
         val popSpec = MaterialTheme.motionScheme.fastSpatialSpec<Float>()
 
         // The black behind it shows as bars where a whole image falls short of the screen.
         Image(image, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = picture.contentScale)
-        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.scrim.copy(alpha = PICKER_SCRIM_ALPHA)))
+        Box(Modifier.fillMaxSize().background(scrim))
 
         // Only read codes had markers while the camera ran, so a located one is always fresh.
         fun PickCode.wasShown() = found is Found.Read && found.detection.text in alreadyShown

@@ -7,6 +7,7 @@ import android.os.SystemClock
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 /**
  * While nothing is in view, the detector looks for codes zxing-cpp cannot see at this interval. It
@@ -128,6 +129,8 @@ class CameraOutcome(val texts: Set<String>, val miniCode: Boolean)
  * nothing more, so the frames that arrive before the scanner takes the result up cannot report it a
  * second time.
  *
+ * Every frame, read or not, also goes to [bars], which samples the picture under the system bars.
+ *
  * Runs on a single analysis thread, and reports through [report] there; only [command] is set from
  * elsewhere.
  */
@@ -136,6 +139,7 @@ class LiveAnalyzer(
     private val wechat: WeChatEngine,
     private val autoZoom: AutoZoom,
     private val focus: FocusController,
+    private val bars: BarSampler,
     private val report: (LiveReport) -> Unit,
 ) : ImageAnalysis.Analyzer {
 
@@ -206,6 +210,27 @@ class LiveAnalyzer(
 
         fun expire(now: Long) {
             list.removeAll { now - it.seenAt > CANDIDATE_KEEP_MS }
+        }
+
+        /**
+         * The camera zoomed by [factor] about the centre of a [width] by [height] frame at [now]:
+         * every code waiting is where the zoom puts it, and counts as seen there, since only the
+         * looks that wait for the zoom would find a mini program code again.
+         */
+        fun zoomed(factor: Float, width: Int, height: Int, now: Long) {
+            val cx = width / 2f
+            val cy = height / 2f
+            for (candidate in list) {
+                val mini = candidate.mini
+                if (mini != null) {
+                    candidate.relocate(mini.zoomed(factor, cx, cy), width, height, now)
+                } else {
+                    candidate.region = candidate.region.zoomed(factor, cx, cy, width, height)
+                    candidate.seenAt = now
+                }
+            }
+            // A code the zoom pushes out of view is gone from it.
+            list.removeAll { it.region.isEmpty }
         }
 
         fun regions(): List<Rect> = list.map { it.region }
@@ -432,6 +457,11 @@ class LiveAnalyzer(
             if (seen != null && now - seenAt > MINI_KEEP_MS) reset()
         }
 
+        /** The camera zoomed by [factor] about ([cx], [cy]), so the code seen last is where the zoom puts it. */
+        fun zoomed(factor: Float, cx: Float, cy: Float) {
+            seen = seen?.zoomed(factor, cx, cy)
+        }
+
         fun reset() {
             seen = null
             hits = 0
@@ -456,6 +486,9 @@ class LiveAnalyzer(
     /** The grey frame of each [UprightFrame], turned in the same place every frame. */
     private val uprightBuffer = UprightBuffer()
 
+    /** Where the mini program check and reader work on every frame. */
+    private val scratch = CheckScratch()
+
     private var lastSurveyAt = 0L
 
     /** Idle looks alternate between the quick and the wide one; the wide one finds smaller codes. */
@@ -464,8 +497,11 @@ class LiveAnalyzer(
     /** Whether the sighting sent last showed a code; with nothing in view, only the first frame says so. */
     private var sighted = false
 
-    /** Lets go of the native image the frames are read into; call it on the analysis thread, after the last frame. */
-    fun release() = uprightBuffer.release()
+    /** Lets go of the native memory the frames are read in; call it on the analysis thread, after the last frame. */
+    fun release() {
+        uprightBuffer.release()
+        scratch.release()
+    }
 
     /**
      * Takes up [command]: a generation met for the first time starts from nothing, with the mutes it
@@ -504,27 +540,32 @@ class LiveAnalyzer(
         if (latest) collection.update(read) else collection.add(read)
     }
 
+    /**
+     * Reads [image]. A reader or conversion that throws drops the frame, since an exception escaping
+     * to the camera's thread would end the process. A generation counts as reported only once its
+     * report is made, so one whose frame was dropped reads on from the next frame.
+     */
     override fun analyze(image: ImageProxy) {
         try {
             process(image)
+        } catch (e: RuntimeException) {
+            // The frame is dropped.
         } finally {
             image.close()
         }
     }
 
     private fun process(image: ImageProxy) {
+        // The icons over the picture follow it whether or not the frame is read.
+        bars.sample(image)
         if (!follow(command)) return
         focus.watchScene(image)
-        val fast = try {
-            zxing.read(image)
-        } catch (e: RuntimeException) {
-            return
-        }
+        val fast = zxing.read(image)
         val now = SystemClock.elapsedRealtime()
         mutes.reading(now)
 
         // zxing-cpp positions are in the upright frame, so everything downstream works in that frame too.
-        val frame = UprightFrame(image, uprightBuffer, wechat.isReady)
+        val frame = UprightFrame(image, uprightBuffer, scratch, wechat.isReady)
         val frameWidth = frame.width
         val frameHeight = frame.height
         // Only codes the screen could draw in an earlier frame count as already shown.
@@ -554,11 +595,21 @@ class LiveAnalyzer(
             }
 
             val waiting = candidates.regions()
-            focus.focusOn(candidates.focusTarget(), frameWidth, frameHeight, image.imageInfo.rotationDegrees)
+            val upright = frame.upright
+            focus.focusOn(upright.toBuffer(candidates.focusTarget()), upright.crop.width(), upright.crop.height())
             sight(sighting(frame, waiting, deep = candidates.readingDeep))
             // Zooming in on a small code is far cheaper than a deep read, so it goes first. While
             // collecting it stays off, since zooming could push the codes already read out of view.
-            if (collection.isEmpty && autoZoom.observe(waiting, frameWidth, frameHeight)) return
+            if (collection.isEmpty) {
+                val zoom = autoZoom.observe(waiting, frameWidth, frameHeight)
+                if (zoom != null) {
+                    if (zoom != 1f) {
+                        candidates.zoomed(zoom, frameWidth, frameHeight, now)
+                        confirmer.zoomed(zoom, frameWidth / 2f, frameHeight / 2f)
+                    }
+                    return
+                }
+            }
 
             if (candidates.deepDue(now)) {
                 deepRead(frame, now)
@@ -702,6 +753,18 @@ class LiveAnalyzer(
         frame.handedOn = true
         report(LiveReport.Several(generation, upright, codes, shown))
     }
+}
+
+/** This box as it shows once the camera zooms by [factor] about ([cx], [cy]), clipped to a [width] by [height] frame. */
+private fun Rect.zoomed(factor: Float, cx: Float, cy: Float, width: Int, height: Int): Rect {
+    val r = Rect(
+        left.toFloat().zoomedAbout(cx, factor).roundToInt(),
+        top.toFloat().zoomedAbout(cy, factor).roundToInt(),
+        right.toFloat().zoomedAbout(cx, factor).roundToInt(),
+        bottom.toFloat().zoomedAbout(cy, factor).roundToInt(),
+    )
+    if (!r.intersect(0, 0, width, height)) r.setEmpty()
+    return r
 }
 
 /** Two boxes for one code: their overlap covers most of the smaller one. */

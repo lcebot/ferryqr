@@ -8,18 +8,20 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.ViewModelProvider
 import io.github.lcebot.ferryqr.ui.FerryApp
 import io.github.lcebot.ferryqr.ui.FerryTheme
+import io.github.lcebot.ferryqr.ui.ProvideFavoriteNaming
 
 /** The scanner, under every other page of the app. */
 class MainActivity : ComponentActivity() {
 
     private val vm by lazy { ViewModelProvider(this)[ScanViewModel::class.java] }
+    private val naming by lazy { ViewModelProvider(this)[FavoriteNamingModel::class.java] }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.enableEdgeToEdge(window)
         setContent {
             FerryTheme {
-                FerryApp(vm)
+                ProvideFavoriteNaming(naming) { FerryApp(vm) }
             }
         }
         // An activity made again keeps the intent it was started with, which was taken up then.
@@ -27,9 +29,9 @@ class MainActivity : ComponentActivity() {
         addOnNewIntentListener { scanIfAsked(it) }
     }
 
-    /** Back to scanning as closing a card does, when [intent] asks for the scanner and it shows something else. */
+    /** Back to scanning when [intent] asks for the scanner. */
     private fun scanIfAsked(intent: Intent) {
-        if (intent.getBooleanExtra(EXTRA_SCAN, false) && vm.phase.value != Phase.Scanning) vm.resume()
+        if (intent.getBooleanExtra(EXTRA_SCAN, false)) vm.scanAsked()
     }
 
     companion object {

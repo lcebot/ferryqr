@@ -8,6 +8,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.view.WindowCompat
@@ -17,8 +18,9 @@ import io.github.lcebot.ferryqr.ui.FerrySettingsScreen
 import io.github.lcebot.ferryqr.ui.FerryTheme
 import io.github.lcebot.ferryqr.ui.GeneratorScreen
 import io.github.lcebot.ferryqr.ui.HistoryScreen
+import io.github.lcebot.ferryqr.ui.LocalNamingHost
+import io.github.lcebot.ferryqr.ui.ProvideFavoriteNaming
 import io.github.lcebot.ferryqr.ui.SettingsScreen
-import io.github.lcebot.ferryqr.ui.SystemBars
 
 /**
  * A page above the scanner. Each is an activity of its own, so going back from it plays the
@@ -31,7 +33,6 @@ abstract class PageActivity : ComponentActivity() {
         setContent {
             FerryTheme {
                 MatchWindowBackground()
-                SystemBars()
                 Page()
             }
         }
@@ -70,13 +71,20 @@ class HistoryActivity : PageActivity() {
         }
     }
 
+    // Favorites named on the page, its card's star among them, go through the page's own dialogs.
     @Composable
-    override fun Page() = HistoryScreen(vm, onBack = ::finish)
+    override fun Page() = CompositionLocalProvider(LocalNamingHost provides vm) {
+        HistoryScreen(vm, onBack = ::finish)
+    }
 }
 
 class GeneratorActivity : PageActivity() {
+    private val naming by lazy { ViewModelProvider(this)[FavoriteNamingModel::class.java] }
+
     @Composable
-    override fun Page() = GeneratorScreen(onBack = ::finish)
+    override fun Page() = ProvideFavoriteNaming(naming) {
+        GeneratorScreen(onBack = ::finish)
+    }
 }
 
 class SettingsActivity : PageActivity() {

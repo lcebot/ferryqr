@@ -15,8 +15,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 
+/**
+ * The app's theme, around the whole of each activity's content, with the icons on the activity's
+ * system bars toned by what lies under them, as [ProvideBarTone] tones them. A [seeThrough] activity,
+ * whose window shows another app under its bars, cannot see what lies there, so its bars keep the
+ * theme's default.
+ */
 @Composable
-fun FerryTheme(content: @Composable () -> Unit) {
+fun FerryTheme(seeThrough: Boolean = false, content: @Composable () -> Unit) {
     val context = LocalContext.current
     val dark = isSystemInDarkTheme()
     val colors = when {
@@ -28,8 +34,9 @@ fun FerryTheme(content: @Composable () -> Unit) {
     MaterialExpressiveTheme(
         colorScheme = colors,
         motionScheme = MotionScheme.expressive(),
-        content = content,
-    )
+    ) {
+        ProvideBarTone(seeThrough, content)
+    }
 }
 
 /**

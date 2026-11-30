@@ -4,10 +4,8 @@ package io.github.lcebot.ferryqr.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -17,7 +15,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.lcebot.ferryqr.HistoryDialog
@@ -53,9 +50,9 @@ internal fun DamagedHistoryDialog(vm: HistoryViewModel, show: Boolean, message: 
         }
     }
     if (!damaged || closed || !show) return
-    AlertDialog(
+    TonedAlertDialog(
         onDismissRequest = { closed = true },
-        icon = { Icon(painterResource(R.drawable.ic_warning), contentDescription = null) },
+        icon = R.drawable.ic_warning,
         title = { Text(stringResource(R.string.history_damaged_title)) },
         text = { Text(stringResource(R.string.history_damaged_body)) },
         confirmButton = {
@@ -81,18 +78,15 @@ internal fun DamagedHistoryDialog(vm: HistoryViewModel, show: Boolean, message: 
     )
 }
 
-/**
- * The dialog the page shows over its list, if any; [message] tells how an action went. Naming an
- * entry as it becomes a favorite is the favorite requester's own dialog.
- */
+/** The dialog the page shows over its list, if any; [message] tells how an action went. */
 @Composable
 internal fun HistoryDialogs(vm: HistoryViewModel, dialog: HistoryDialog?, message: (Int) -> Unit) {
     val context = LocalContext.current
     val haptics = rememberHaptics()
     when (val shown = dialog) {
-        HistoryDialog.Clear -> AlertDialog(
+        HistoryDialog.Clear -> TonedAlertDialog(
             onDismissRequest = { vm.show(null) },
-            icon = { Icon(painterResource(R.drawable.ic_delete_sweep), contentDescription = null) },
+            icon = R.drawable.ic_delete_sweep,
             title = { Text(stringResource(R.string.history_clear_title)) },
             text = { Text(stringResource(R.string.history_clear_body)) },
             confirmButton = {
@@ -111,9 +105,9 @@ internal fun HistoryDialogs(vm: HistoryViewModel, dialog: HistoryDialog?, messag
                 }
             },
         )
-        HistoryDialog.SuggestTiles -> AlertDialog(
+        HistoryDialog.SuggestTiles -> TonedAlertDialog(
             onDismissRequest = { vm.show(null) },
-            icon = { Icon(painterResource(R.drawable.ic_view_quilt), contentDescription = null) },
+            icon = R.drawable.ic_view_quilt,
             title = { Text(stringResource(R.string.tiles_suggest_title)) },
             text = { Text(stringResource(R.string.tiles_suggest_body)) },
             confirmButton = {
@@ -136,6 +130,7 @@ internal fun HistoryDialogs(vm: HistoryViewModel, dialog: HistoryDialog?, messag
             onDismiss = { vm.show(null) },
             onRename = { name -> vm.rename(shown.entry, name) },
         )
+        is HistoryDialog.NameFavorite -> FavoriteNamingDialog(shown.naming)
         null -> Unit
     }
 }

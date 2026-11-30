@@ -255,7 +255,7 @@
     <string name="history_damaged_exported">已导出原历史记录文件</string>
     <string name="history_damaged_export_failed">无法导出历史记录文件</string>
     <string name="history_empty_title">暂无历史记录</string>
-    <string name="history_empty_body">扫描过的二维码将保存在本地。可随时清空。</string>
+    <string name="history_empty_body">扫描过的二维码仅保存在本地，可随时清空。</string>
     <string name="history_deleted">记录已删除</string>
     <plurals name="history_deleted_count">
         <item quantity="other">已删除 %1$d 条记录</item>

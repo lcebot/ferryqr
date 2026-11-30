@@ -32,9 +32,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** The saved choice that lets the content decide the format. */
-private const val AUTO = "auto"
-
 /** Longer text is regenerated only after typing pauses, so each keystroke stays responsive. */
 private const val LARGE_TEXT = 800
 private const val LARGE_TEXT_DELAY_MS = 350L
@@ -81,9 +78,9 @@ internal class GeneratorState(
 
     /** Picks [format], or with null lets the content decide again. */
     fun choose(format: CodeType?) {
-        val next = format?.name ?: AUTO
+        val next = format?.name ?: AppSettings.RememberedFormat.AUTO
         choice = next
-        if (settings.rememberFormat.value) settings.lastFormat.value = next
+        settings.rememberedFormat.record(next)
     }
 
     /** Fills the field from the clipboard once and makes a code of the text as it changes, until cancelled. */
@@ -123,9 +120,7 @@ internal class GeneratorState(
 @Composable
 internal fun rememberGeneratorState(settings: AppSettings): GeneratorState {
     val field = rememberTextFieldState()
-    val choice = rememberSaveable {
-        mutableStateOf(if (settings.rememberFormat.value) settings.lastFormat.value ?: AUTO else AUTO)
-    }
+    val choice = rememberSaveable { mutableStateOf(settings.rememberedFormat.initial) }
     val prefilled = rememberSaveable { mutableStateOf(false) }
     val state = remember(field, settings, choice, prefilled) { GeneratorState(field, settings, choice, prefilled) }
     val context = LocalContext.current

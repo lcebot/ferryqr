@@ -101,7 +101,7 @@ internal class TileRecord(var entry: HistoryEntry, visible: Boolean, val swipe: 
      * while it moves in [session] or its swipe holds it apart.
      */
     fun drawing(visible: Boolean, session: FavoriteDragSession): TileDrawing = when {
-        swipe.hidden || (!visible && show.alpha.value == 0f) -> TileDrawing.Hidden
+        !visible && show.alpha.value == 0f -> TileDrawing.Hidden
         entryLifted(swipe, session, key) -> TileDrawing.Lifted
         visible -> TileDrawing.Resting
         else -> TileDrawing.Leaving
@@ -110,7 +110,10 @@ internal class TileRecord(var entry: HistoryEntry, visible: Boolean, val swipe: 
 
 /** How a tile is drawn among the others, wherever it is drawn. */
 internal enum class TileDrawing {
-    /** Faded out, or hidden by its swipe once flown off: not placed at all, so it takes no touches. */
+    /**
+     * Faded out: not placed at all, so it takes no touches. One its swipe hides once flown off is
+     * hidden by [SwipeableEntry], as a row is.
+     */
     Hidden,
 
     /**

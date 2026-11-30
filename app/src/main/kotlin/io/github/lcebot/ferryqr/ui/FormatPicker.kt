@@ -9,7 +9,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,10 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.FilterQuality
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -247,18 +243,7 @@ private fun FormatPreview(option: FormatOption?, fade: FiniteAnimationSpec<Float
         val problem = shown?.problem
         when {
             shown == null -> Box(Modifier.fillMaxSize())
-            preview != null -> {
-                val image = remember(preview) { preview.asImageBitmap() }
-                Image(
-                    bitmap = image,
-                    contentDescription = null,
-                    contentScale = ContentScale.Fit,
-                    filterQuality = FilterQuality.None,
-                    // Filling the box in both directions lets Fit scale the code up; with only the
-                    // width fixed, the image keeps its height of one pixel per module.
-                    modifier = Modifier.fillMaxSize().padding(PREVIEW_PADDING),
-                )
-            }
+            preview != null -> PlainCode(preview, Modifier.fillMaxSize(), shape = MaterialTheme.shapes.extraSmall, border = PREVIEW_PADDING)
             problem == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Icon(painterResource(R.drawable.ic_qr_code_2), contentDescription = null, tint = Color.Black.copy(alpha = 0.38f))
             }

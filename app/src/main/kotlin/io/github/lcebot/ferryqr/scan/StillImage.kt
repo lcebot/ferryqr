@@ -11,16 +11,15 @@ import kotlin.math.roundToInt
  * regions the detector proposes but neither reader decoded on the whole image get a deep read of
  * their own.
  */
-fun codesIn(frame: Bitmap, zxing: ZxingEngine, wechat: WeChatEngine): List<Found> {
+fun codesIn(frame: Bitmap, zxing: ZxingEngine, wechat: WeChatEngine): List<Found> = StillLook(frame).use { still ->
     val found = zxing.read(frame).mergedWith(wechat.decode(frame))
-    val survey = wechat.survey(frame, Look.THOROUGH)
+    val survey = wechat.survey(still, Look.THOROUGH)
     val known = found + survey.read
-    val regions = StillRegions(frame)
     val deep = survey.regions
         .filter { region -> known.none { region.contains(it.bounds.centerX().toInt(), it.bounds.centerY().toInt()) } }
-        .flatMap { region -> regions.deepRead(region, zxing, wechat) { true } }
+        .flatMap { region -> still.deepRead(region, zxing, wechat) { true } }
     val detections = found.mergedWith(survey.read).mergedWith(deep)
-    return detections.map(Found::Read) + survey.located.map { it.locatedIn(frame.width, frame.height) }
+    detections.map(Found::Read) + survey.located.map { it.locatedIn(frame.width, frame.height) }
 }
 
 /** Margin around a code's thumbnail, as a share of the code's longer side. */

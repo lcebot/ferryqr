@@ -216,13 +216,7 @@ internal fun CodeImage(
                         )
                     }
                 }
-                val fade = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
-                val resize = MaterialTheme.motionScheme.fastSpatialSpec<IntSize>()
-                AnimatedContent(
-                    targetState = enlarged,
-                    transitionSpec = { crossfadeResizing(fade, resize) },
-                    label = "code-hint",
-                ) { big ->
+                CrossfadeLabel(enlarged, label = "code-hint") { big ->
                     val hint = when {
                         big && onChangeFormat != null -> R.string.code_tap_shrink_switch
                         big -> R.string.code_tap_shrink

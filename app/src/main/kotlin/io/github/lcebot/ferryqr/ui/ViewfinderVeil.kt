@@ -10,9 +10,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.util.lerp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+
+/**
+ * The dimming over the frozen picture while a reset binds the camera again, at the opacity Material
+ * gives a scrim. Frozen pictures are dimmed with the scheme's scrim role, which is black in both
+ * themes and so darkens the camera's picture the same way whatever the theme.
+ */
+private const val RESET_SCRIM_ALPHA = 0.32f
 
 /**
  * What the viewfinder draws over the camera's picture while the picture is not live. Every part
@@ -43,11 +52,23 @@ internal class ViewfinderVeil(private val scope: CoroutineScope, private val spe
     /** How far the still has blurred, from none at 0 to the full blur at 1. */
     val blur: Float get() = blurring.value
 
-    /** How far the dimming scrim has come in, from none at 0 to its full opacity at 1. */
-    val dim: Float get() = dimming.value
+    /** The dimming scrim's opacity, as far as it has come in. */
+    val scrimAlpha: Float get() = RESET_SCRIM_ALPHA * dimming.value
 
     var still by mutableStateOf<Still?>(null)
         private set
+
+    /**
+     * How bright the viewfinder shows where the live picture is [picture] bright, darkened by
+     * [scrim] as the dimming lays it over everything. It mirrors the layers [CameraPreview] draws,
+     * in the order it draws them, so a change to one belongs in the other: the cover darkens the
+     * picture, the still, a picture of the same place a moment before, lies over the cover, and the
+     * scrim lies over both at [scrimAlpha].
+     */
+    fun brightness(picture: Float, scrim: Color): Float {
+        val covered = picture.through(Color.Black.copy(alpha = cover))
+        return lerp(covered, picture, frozen).through(scrim.copy(alpha = scrimAlpha))
+    }
 
     /** Whether a reset is under way, which the indicator shows. */
     var restarting by mutableStateOf(false)

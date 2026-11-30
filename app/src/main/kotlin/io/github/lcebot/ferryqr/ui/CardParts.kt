@@ -2,7 +2,6 @@
 
 package io.github.lcebot.ferryqr.ui
 
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.BoundsTransform
 import androidx.compose.animation.EnterTransition
@@ -52,7 +51,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.dp
 import io.github.lcebot.ferryqr.R
@@ -373,15 +371,7 @@ private val ACTION_ICON_SIZE = 24.dp
 /** An action's label, which crossfades when a card built again names the action another way. */
 @Composable
 private fun ActionLabel(action: CardAction) {
-    val fade = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
-    val resize = MaterialTheme.motionScheme.fastSpatialSpec<IntSize>()
-    AnimatedContent(
-        targetState = labelOf(action),
-        transitionSpec = { crossfadeResizing(fade, resize) },
-        label = "action-label",
-    ) { label ->
-        Text(label)
-    }
+    CrossfadeLabel(labelOf(action), label = "action-label") { label -> Text(label) }
 }
 
 /** What [action] is called, with its app's name in it for the labels that name the app. */

@@ -59,6 +59,18 @@ data class MiniCode(val center: PointF, val radius: Float, val eyes: List<PointF
 
     /** The code's own region of [frame], small enough to hand to WeChat, as [cropForWeChat] cuts it. */
     fun crop(frame: Bitmap): Bitmap? = frame.cropForWeChat(bounds(frame.width, frame.height))
+
+    /** This code as it shows once the camera zooms by [factor] about ([cx], [cy]). */
+    fun zoomed(factor: Float, cx: Float, cy: Float): MiniCode {
+        fun at(p: PointF) = PointF(p.x.zoomedAbout(cx, factor), p.y.zoomedAbout(cy, factor))
+        return MiniCode(at(center), radius * factor, eyes.map(::at))
+    }
+
+    /** A coarse grid cell keyed on the centre, which overlapping finds of one code share. */
+    internal fun cell(): Pair<Int, Int> {
+        val size = maxOf(1f, radius)
+        return (center.x / size).toInt() to (center.y / size).toInt()
+    }
 }
 
 /** [region] of this frame as an [ownedCrop], scaled down to what WeChat's scanner needs. */
@@ -120,9 +132,9 @@ internal object MiniCodeCheck {
 
     /**
      * Checks the region of a grayscale [gray] around a detector [box]; the result is in [gray]'s
-     * pixels. [buffer] lends the check its working room.
+     * pixels. [scratch] lends the check its working room.
      */
-    fun inRegion(gray: Mat, box: Rect, buffer: UprightBuffer): MiniCode? {
+    fun inRegion(gray: Mat, box: Rect, scratch: CheckScratch): MiniCode? {
         val pad = 0.15 * max(box.width(), box.height())
         val x0 = max(0, (box.left - pad).toInt())
         val y0 = max(0, (box.top - pad).toInt())
@@ -138,7 +150,7 @@ internal object MiniCodeCheck {
                 if (scale < 1) Imgproc.INTER_AREA else Imgproc.INTER_CUBIC,
             )
             val block = max(15, (min(region.cols(), region.rows()) / 10) or 1)
-            val found = find(region, block, buffer) ?: return null
+            val found = find(region, block, scratch) ?: return null
             return found.toMiniCode(scale, x0, y0)
         } finally {
             region.release()
@@ -147,7 +159,7 @@ internal object MiniCodeCheck {
     }
 
     /** Searches a whole grayscale image, for still images where the detector proposed nothing. */
-    fun inImage(gray: Mat, buffer: UprightBuffer): MiniCode? {
+    fun inImage(gray: Mat, scratch: CheckScratch): MiniCode? {
         val scale = min(1.0, SEARCH_SIDE / max(gray.cols(), gray.rows()))
         val image = if (scale < 1) Mat() else gray
         try {
@@ -155,7 +167,7 @@ internal object MiniCodeCheck {
                 Imgproc.resize(gray, image, Size(gray.cols() * scale, gray.rows() * scale), 0.0, 0.0, Imgproc.INTER_AREA)
             }
             // Eyes span a few to a few dozen pixels here, so several neighbourhood sizes are tried.
-            val found = listOf(15, 31, 51).firstNotNullOfOrNull { find(image, it, buffer) } ?: return null
+            val found = listOf(15, 31, 51).firstNotNullOfOrNull { find(image, it, scratch) } ?: return null
             return found.toMiniCode(scale, 0, 0)
         } finally {
             if (image !== gray) image.release()
@@ -170,24 +182,24 @@ internal object MiniCodeCheck {
         }
     }
 
-    private fun find(gray: Mat, block: Int, buffer: UprightBuffer): Ring? {
+    private fun find(gray: Mat, block: Int, scratch: CheckScratch): Ring? {
         val binary = Mat()
         try {
             // Dark ink becomes foreground.
             Imgproc.adaptiveThreshold(gray, binary, 255.0, Imgproc.ADAPTIVE_THRESH_MEAN_C, Imgproc.THRESH_BINARY_INV, block, 8.0)
-            val eyes = eyes(binary, buffer)
+            val eyes = eyes(binary, scratch)
             if (eyes.size < 3) return null
-            return ring(marks(binary, buffer), eyes)
+            return ring(marks(binary, scratch), eyes)
         } finally {
             binary.release()
         }
     }
 
-    private fun eyes(binary: Mat, buffer: UprightBuffer): List<Eye> {
+    private fun eyes(binary: Mat, scratch: CheckScratch): List<Eye> {
         val contours = ArrayList<MatOfPoint>()
         val hierarchy = Mat()
         val found = ArrayList<Eye>()
-        val points = buffer.points()
+        val points = scratch.points()
         try {
             // One approximation applies to every contour. Each is used only for its area, enclosing
             // circle and centroid, which the corners of a polygon decide alone, so dropping the
@@ -196,7 +208,7 @@ internal object MiniCodeCheck {
             if (hierarchy.empty()) return found
             // Next, previous, first child and parent of every contour, read out in one call rather
             // than one per contour.
-            val links = buffer.hierarchy(4 * contours.size)
+            val links = scratch.hierarchy(4 * contours.size)
             hierarchy.get(0, 0, links)
             for (i in contours.indices) {
                 val child = links[4 * i + 2]
@@ -244,20 +256,20 @@ internal object MiniCodeCheck {
     }
 
     /**
-     * Labels the connected marks of [binary] into [buffer]'s labels, row after row, and returns them
-     * with the area and centroid OpenCV measured for each, copied into [buffer] too.
+     * Labels the connected marks of [binary] into [scratch]'s labels, row after row, and returns them
+     * with the area and centroid OpenCV measured for each, copied into [scratch] too.
      */
-    private fun labelMarks(binary: Mat, buffer: UprightBuffer): Marks {
+    private fun labelMarks(binary: Mat, scratch: CheckScratch): Marks {
         val labels = Mat()
         val stats = Mat()
         val centroids = Mat()
         try {
             val n = Imgproc.connectedComponentsWithStats(binary, labels, stats, centroids, 8)
-            labels.get(0, 0, buffer.labels(labels.cols() * labels.rows()))
+            labels.get(0, 0, scratch.labels(labels.cols() * labels.rows()))
             val fields = stats.cols()
-            val table = buffer.stats(n * fields)
+            val table = scratch.stats(n * fields)
             stats.get(0, 0, table)
-            val centres = buffer.centroids(2 * n)
+            val centres = scratch.centroids(2 * n)
             centroids.get(0, 0, centres)
             return Marks(n, table, fields, centres)
         } finally {
@@ -267,12 +279,12 @@ internal object MiniCodeCheck {
         }
     }
 
-    private fun marks(binary: Mat, buffer: UprightBuffer): Marks {
-        val marks = labelMarks(binary, buffer)
+    private fun marks(binary: Mat, scratch: CheckScratch): Marks {
+        val marks = labelMarks(binary, scratch)
         val n = marks.count
         val w = binary.cols()
         val h = binary.rows()
-        val label = buffer.labels(w * h)
+        val label = scratch.labels(w * h)
         // OpenCV measured every mark's area and centroid, so one pass gathers only the second
         // moments for its principal axis.
         val sxx = DoubleArray(n)

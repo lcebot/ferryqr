@@ -13,6 +13,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
@@ -176,6 +177,12 @@ internal class FavoriteDragSession(
 
     /** Whether [key] is in hand or gliding into its place. */
     fun isMoving(key: String): Boolean = key in moving
+
+    /**
+     * Whether [key] is in hand, which a row and a tile alike show with the dragged look of the
+     * expressive list's reorder tokens, set down as the finger lets go while it glides into place.
+     */
+    fun isHeld(key: String): Boolean = hand == key
 
     /** Where [key] is drawn while it is in hand or gliding into its place, in its layout's measure. */
     fun positionOf(key: String): Rect? = moving[key]?.value
@@ -367,9 +374,10 @@ internal class FavoriteDragSession(
 /**
  * What picks up the favorite [key] of [session], as a row or a tile, in [layout], and sets it down
  * gliding on the spec [settleSpec] gives then. Each favorite keeps one for as long as its row or
- * tile does, so one whose pick-up has not changed is given the same one and is not composed again.
- * A favorite [alongList] moves only down the list, as a row, which passes its neighbours by its
- * middle, so neither the finger's sideways travel nor where it holds the row bears on it.
+ * tile is composed, as [rememberFavoriteGrip] keeps it, so one whose pick-up has not changed is
+ * given the same one and is not composed again. A favorite [alongList] moves only down the list, as
+ * a row, which passes its neighbours by its middle, so neither the finger's sideways travel nor
+ * where it holds the row bears on it.
  */
 @Stable
 internal class FavoriteGrip(
@@ -398,6 +406,23 @@ internal class FavoriteGrip(
     }
 
     fun drop() = session.drop(key, settleSpec())
+}
+
+/**
+ * The [FavoriteGrip] of the favorite [key] of [session] in [layout], kept for as long as the row or
+ * tile that calls this is composed, so it goes with that row or tile and needs no pruning. It sets
+ * the favorite down on the spec [settle] gives as it is let go, the latest one composed.
+ */
+@Composable
+internal fun rememberFavoriteGrip(
+    key: String,
+    session: FavoriteDragSession,
+    layout: FavoriteDragLayout,
+    alongList: Boolean,
+    settle: () -> FiniteAnimationSpec<Rect>,
+): FavoriteGrip {
+    val spec by rememberUpdatedState(settle)
+    return remember(key, session, layout, alongList) { FavoriteGrip(key, session, layout, alongList) { spec() } }
 }
 
 /**

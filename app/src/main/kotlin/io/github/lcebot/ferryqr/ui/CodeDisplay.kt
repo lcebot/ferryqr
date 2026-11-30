@@ -12,6 +12,7 @@ import android.view.Window
 import android.view.WindowManager
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -34,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -48,12 +50,17 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import androidx.compose.ui.window.Dialog
@@ -67,10 +74,14 @@ import kotlinx.coroutines.launch
 /** Space kept clear around a code shown over the whole window, as its quiet zone and more. */
 private val OVERLAY_MARGIN = 24.dp
 
+/** What a code shown over the whole window lies on, white in every theme, as readers expect dark modules on light. */
+private val BACKDROP = Color.White
+
 /**
  * The white kept around a code on a card of its own: around the create page's code, around a tilted
  * code, and around a long code stretched taller than its own shape, where it takes the place of the
- * margin above and below the bars, which would otherwise stretch with them.
+ * margin above and below the bars, which would otherwise stretch with them. [PlainCode] draws all of
+ * these cards.
  */
 internal val CODE_BORDER = 8.dp
 
@@ -82,6 +93,12 @@ private const val ORIENTATION_IGNORED_FROM_DP = 600
 
 /** How far a back gesture shrinks the full-window code before it lets go. */
 private const val BACK_SHRINK = 0.2f
+
+/** Keeps how far an animation of the full-window code had got across a recreated activity. */
+private val ProgressSaver = Saver<Animatable<Float, AnimationVector1D>, Float>(
+    save = { it.value },
+    restore = { Animatable(it) },
+)
 
 /**
  * The window [View] belongs to: a dialog's or a sheet's own window when it has one, else the
@@ -202,8 +219,17 @@ fun CodeOverlay(
         val scope = rememberCoroutineScope()
         // Where the code is between its source and the whole window moves on a spring, and how much
         // of the overlay shows fades on its own, so the fade never bounces with the geometry.
-        val growth = remember { Animatable(0f) }
-        val shown = remember { Animatable(0f) }
+        // Both are saved, so an activity recreated while the overlay shows, as for a long code's turn,
+        // goes on from as far as the overlay had come in rather than fading its backdrop in a second
+        // time, and stays in once it is. There is no source to grow from by then.
+        val growth = rememberSaveable(saver = ProgressSaver) { Animatable(0f) }
+        val shown = rememberSaveable(saver = ProgressSaver) { Animatable(0f) }
+        val backdrop = LocalBarBackdrop.current
+        // What shows under the bars is the white backdrop as far as it has faded in, over what lies
+        // under the window. Over another app, which cannot be seen, the backdrop alone is judged.
+        fun under(bar: () -> Float): Float =
+            if (backdrop.known) lerp(bar(), BACKDROP.brightness(), shown.value) else BACKDROP.brightness()
+        ToneBars({ under { backdrop.statusBar() } }, { under { backdrop.navigationBar() } })
         val spatial = MaterialTheme.motionScheme.slowSpatialSpec<Float>()
         val effects = MaterialTheme.motionScheme.slowEffectsSpec<Float>()
         var closing by remember { mutableStateOf(false) }
@@ -240,7 +266,7 @@ fun CodeOverlay(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer { alpha = shown.value }
-                    .background(Color.White)
+                    .background(BACKDROP)
                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = ::close)
                     .windowInsetsPadding(WindowInsets.safeDrawing)
                     .padding(OVERLAY_MARGIN),
@@ -288,14 +314,17 @@ fun CodeOverlay(
 }
 
 /**
- * A code drawn on white in the area [modifier] gives it, with corners rounded to [shape]: in the
- * middle at the largest size its own shape fits, or, [tall], filling the area inside a white
- * [CODE_BORDER]. A tall code is stretched from the rows holding the code, so the white above and
- * below it in the drawing does not grow with its bars or rows. Drawn larger than its pixels, a code
- * keeps the edges of its modules sharp only unsmoothed, since smoothing a few pixels per module
- * across a whole screen blurs every edge; drawn smaller, smoothing keeps thin modules from dropping
- * out. A [picture], a photographed code or one drawn with curves at a size of its own, has no
- * modules a pixel wide to keep sharp, so it is smoothed at any size.
+ * A code drawn on white in the area [modifier] gives it, with corners rounded to [shape] and [border]
+ * of white kept around it: in the middle at the largest size its own shape fits, or, [tall], filling
+ * the area inside the border. A tall code is stretched from the rows holding the code, so the white
+ * above and below it in the drawing does not grow with its bars or rows, and its border, by default
+ * [CODE_BORDER], takes their place. A card that should [wrap] the code takes the code's own shape,
+ * border included, at the largest size the area allows, rather than the area's whole size.
+ *
+ * Drawn larger than its pixels, a code keeps the edges of its modules sharp only unsmoothed, since
+ * smoothing a few pixels per module across a whole screen blurs every edge; drawn smaller, smoothing
+ * keeps thin modules from dropping out. A [picture], a photographed code or one drawn with curves at
+ * a size of its own, has no modules a pixel wide to keep sharp, so it is smoothed at any size.
  *
  * The size is read only while drawing, so an area that resizes on every frame draws the code again
  * without composing it again.
@@ -307,19 +336,38 @@ internal fun PlainCode(
     shape: Shape = MaterialTheme.shapes.medium,
     tall: Boolean = false,
     picture: Boolean = false,
+    border: Dp = if (tall) CODE_BORDER else 0.dp,
+    wrap: Boolean = false,
 ) {
     val image = remember(code) { code.asImageBitmap() }
     val rows = remember(code, tall) { if (tall) inkedRows(code) else 0 until code.height }
+    val wrapping = if (!wrap) {
+        Modifier
+    } else {
+        Modifier.layout { measurable, constraints ->
+            val edge = 2 * border.roundToPx()
+            val fit = minOf(
+                (constraints.maxWidth - edge).toFloat() / code.width,
+                (constraints.maxHeight - edge).toFloat() / code.height,
+            ).coerceAtLeast(0f)
+            val width = constraints.constrainWidth((code.width * fit).roundToInt() + edge)
+            val height = constraints.constrainHeight((code.height * fit).roundToInt() + edge)
+            val placeable = measurable.measure(Constraints.fixed(width, height))
+            layout(width, height) { placeable.place(0, 0) }
+        }
+    }
     Spacer(
-        modifier
+        wrapping
+            .then(modifier)
             .clip(shape)
             .background(Color.White)
             .drawBehind {
+                val inset = border.toPx()
+                val room = Size((size.width - 2 * inset).coerceAtLeast(0f), (size.height - 2 * inset).coerceAtLeast(0f))
                 val shown = if (tall) {
-                    val border = CODE_BORDER.toPx()
-                    Size((size.width - 2 * border).coerceAtLeast(0f), (size.height - 2 * border).coerceAtLeast(0f))
+                    room
                 } else {
-                    val fit = minOf(size.width / image.width, size.height / image.height)
+                    val fit = minOf(room.width / image.width, room.height / image.height)
                     Size(image.width * fit, image.height * fit)
                 }
                 // Whether a code is smoothed follows how wide its modules are drawn, which for a

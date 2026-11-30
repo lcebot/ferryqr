@@ -9,7 +9,6 @@ import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.sqrt
 import org.opencv.OpenCV
-import org.opencv.android.Utils
 import org.opencv.core.Mat
 import org.opencv.core.MatOfByte
 import org.opencv.core.Scalar
@@ -126,7 +125,17 @@ class WeChatEngine(context: Context) {
         if (detectorFailed) return null
         return try {
             fun asset(name: String) = MatOfByte(*app.assets.open("models/$name").use { it.readBytes() })
-            Dnn.readNetFromCaffe(asset("detect.prototxt"), asset("detect.caffemodel")).also { detector = it }
+            // The net keeps a copy of what it reads, so the native copies of the model files go as
+            // soon as it is read rather than whenever the collector finalises them.
+            val config = asset("detect.prototxt")
+            var model: MatOfByte? = null
+            try {
+                model = asset("detect.caffemodel")
+                Dnn.readNetFromCaffe(config, model).also { detector = it }
+            } finally {
+                config.release()
+                model?.release()
+            }
         } catch (t: Throwable) {
             detectorFailed = true
             null
@@ -134,96 +143,51 @@ class WeChatEngine(context: Context) {
     }
 
     /**
-     * Looks at [bitmap] with the detector, as hard as [look] says. Mini program codes pass
-     * [MiniCodeCheck] at its proposals and are read where they can be; other confident proposals
+     * Looks at [source] with the detector, as hard as [look] says, working in the source's room.
+     * Mini program codes pass [MiniCodeCheck] at its proposals and are read where they can be; one
+     * already tried on the source, as a deep pass relocates each one before it looks over the frame
+     * again, is not read a second time and stays out of what comes back. Other confident proposals
      * come back as [Survey.regions] for a QR decode.
      */
-    fun survey(bitmap: Bitmap, look: Look): Survey {
+    internal fun survey(source: LookSource, look: Look): Survey {
         if (!ensureReady()) return Survey.NONE
-        val rgba = Mat()
-        val gray = Mat()
         return try {
-            Utils.bitmapToMat(bitmap, rgba)
-            Imgproc.cvtColor(rgba, gray, Imgproc.COLOR_RGBA2GRAY)
-            survey(gray, look, null)
-        } catch (t: Throwable) {
-            Survey.NONE
-        } finally {
-            rgba.release()
-            gray.release()
-        }
-    }
-
-    /**
-     * [survey] on a camera [frame], in the room of the buffer it was turned into. A mini program code
-     * already tried on the frame, as a deep pass relocates each one before it looks over the frame
-     * again, is not read a second time and stays out of what comes back. Until the frame has a grey
-     * image, its colour bitmap stands in.
-     */
-    internal fun survey(frame: UprightFrame, look: Look): Survey {
-        val gray = frame.gray() ?: return survey(frame.bitmap(), look)
-        return survey(gray, look, frame)
-    }
-
-    /**
-     * [survey] on a grey image, which stays the caller's to release. With [frame], the one [gray]
-     * belongs to, the mini program check and the read work in the frame's room, and read the frame's
-     * grey pixels copied once; without it, in room kept for this call only.
-     */
-    private fun survey(gray: Mat, look: Look, frame: UprightFrame?): Survey {
-        if (!ensureReady()) return Survey.NONE
-        val scratch = frame?.buffer ?: UprightBuffer()
-        return try {
+            val gray = source.gray() ?: return Survey.NONE
+            val scratch = source.scratch
             val boxes = synchronized(lock) { proposals(gray, look.detectorArea) }
-            val proposed = boxes.mapNotNull { MiniCodeCheck.inRegion(gray, it.second, scratch) }.distinctBy(::cellOf)
+            val proposed = boxes.mapNotNull { MiniCodeCheck.inRegion(gray, it.second, scratch) }.distinctBy { it.cell() }
             val searched = if (look.wholeImageSearch) MiniCodeCheck.inImage(gray, scratch)?.takeIf { code -> proposed.none { it.overlaps(code) } } else null
             val mini = proposed + listOfNotNull(searched)
             // Codes tried already still keep their detector boxes from passing for QR codes.
             val regions = boxes
                 .filter { (score, box) -> score >= QR_REGION_SCORE && mini.none { it.covers(box) } }
                 .map { it.second }
-            val fresh = if (frame == null) mini else mini.filterNot { frame.tried(it) }
+            val fresh = mini.filter(source::firstTry)
             if (fresh.isEmpty()) return Survey(emptyList(), emptyList(), regions)
-            frame?.minisTried?.addAll(fresh)
-            val luma = frame?.luma() ?: gray.toLuma(scratch)
+            val luma = source.luma()
             val read = fresh.associateWith { it.read(luma, scratch.decoder) }
             Survey(read.values.filterNotNull(), read.filterValues { it == null }.keys.toList(), regions)
         } catch (t: Throwable) {
             Survey.NONE
-        } finally {
-            if (frame == null) scratch.release()
         }
     }
 
     /**
-     * Looks for a mini program code at [region] of [frame], where one was located before, with the
+     * Looks for a mini program code at [region] of [source], where one was located before, with the
      * structural check alone, which costs far less than the detector; null when the check finds
-     * none there, as after the code has moved, or before the frame has a grey image. The code comes
-     * back with its content when it can be read, unless it was tried on this frame already.
+     * none there, as after the code has moved, or before the source has a grey image. The code comes
+     * back with its content when it can be read, unless it was tried on this source already.
      */
-    internal fun lookAgain(frame: UprightFrame, region: Rect): Relocated? {
+    internal fun lookAgain(source: LookSource, region: Rect): Relocated? {
         if (!ensureReady()) return null
-        val gray = frame.gray() ?: return null
         return try {
-            val code = MiniCodeCheck.inRegion(gray, region, frame.buffer) ?: return null
-            if (frame.tried(code)) return Relocated(code, null)
-            frame.minisTried += code
-            Relocated(code, code.read(frame.luma(), frame.buffer.decoder))
+            val gray = source.gray() ?: return null
+            val code = MiniCodeCheck.inRegion(gray, region, source.scratch) ?: return null
+            if (!source.firstTry(code)) return Relocated(code, null)
+            Relocated(code, code.read(source.luma(), source.scratch.decoder))
         } catch (t: Throwable) {
             null
         }
-    }
-
-    /** Whether a mini program code in the place of [code] was tried on this frame already. */
-    private fun UprightFrame.tried(code: MiniCode): Boolean {
-        val cell = cellOf(code)
-        return minisTried.any { cellOf(it) == cell }
-    }
-
-    /** Overlapping proposals for one code collapse into one, keyed by a coarse grid cell. */
-    private fun cellOf(code: MiniCode): Pair<Int, Int> {
-        val cell = maxOf(1f, code.radius)
-        return (code.center.x / cell).toInt() to (code.center.y / cell).toInt()
     }
 
     /** The same code found twice, once at a proposal and once by the whole image search. */
