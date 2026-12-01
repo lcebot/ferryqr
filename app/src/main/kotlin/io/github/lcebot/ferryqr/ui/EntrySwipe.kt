@@ -12,31 +12,19 @@ import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.foundation.gestures.DraggableState
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SwipeToDismissBoxValue
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.util.VelocityTracker1D
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onPlaced
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.WindowInfo
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import io.github.lcebot.ferryqr.history.HistoryEntry
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.sign
@@ -74,23 +62,16 @@ internal val MIN_DISMISS_VELOCITY = 2000.dp
 internal const val FLY_PAST = 1.25f
 
 /**
- * What an entry's swipe acts with, as the entry was last composed: the [entry], at [index] of
- * [group], whether right is toward the start, the [list] and [magnet] it pulls and leans with, the
- * [haptics] it plays, its thresholds in pixels, the springs it settles on, keeps up with the finger
- * on and fades what it shows behind the entry on, and what letting it go does. It flies off out of
- * [window] and on by [shadow] pixels, as [flyDistance] gives, and [leavesOnFavorite] keeps it gone
- * once a favorite swipe acts, as a favorite tile that leaves the favorites does. [containerFades]
- * tells who fades an entry its action takes away out at its last place, so it fades once: its
- * container, as the list fades a row that has left its items, or else the swipe, fading what it
- * shows behind the entry, as for a tile, which the tiles keep in place until the swipe hides it.
+ * What an entry's swipe acts with, as the entry was last composed: its [handle], which gives the
+ * entry, its container, the magnet it leans with and what its actions do, whether right is toward
+ * the start, the [list] it pulls, the [haptics] it plays, its thresholds in pixels, and the springs
+ * it settles on, keeps up with the finger on and fades what it shows behind the entry on. It flies
+ * off out of [window] and on by [shadow] pixels, as [flyDistance] gives.
  */
 internal class SwipeSetup(
-    val entry: HistoryEntry,
-    val group: Any,
-    val index: Int,
+    val handle: EntryHandle,
     val rtl: Boolean,
     val list: MagneticList,
-    val magnet: Magnet,
     val haptics: SwipeHaptics,
     val detachAt: Float,
     val attachAt: Float,
@@ -101,10 +82,6 @@ internal class SwipeSetup(
     val fade: AnimationSpec<Float>,
     val window: WindowInfo,
     val shadow: Float,
-    val onDelete: (HistoryEntry) -> Long,
-    val onFavorite: (HistoryEntry, Boolean) -> Unit,
-    val leavesOnFavorite: Boolean,
-    val containerFades: Boolean,
 )
 
 /**
@@ -132,28 +109,12 @@ internal class EntrySwipe {
 
     /**
      * Whether the entry, taken away by its action, is hidden where it flew to, out of the window,
-     * once it has faded out, until a finger or undo brings it back. Rows and tiles alike are then
-     * not placed at all, so nothing of it is drawn or takes a touch, and a row composed again to
-     * fly back shows nothing of it before it starts.
+     * once its container has faded it out, until a finger or undo brings it back. Rows and tiles
+     * alike are then not placed at all, so nothing of it is drawn or takes a touch, and a row
+     * composed again to fly back shows nothing of it before it starts.
      */
     var hidden by mutableStateOf(false)
         private set
-
-    /** How many compositions of the entry hold the swipe, from [attach] until [detach]. */
-    private var compositions = 0
-
-    /**
-     * Whether its action has taken the entry away while its container fades it out, as
-     * [SwipeSetup.containerFades] tells, until the container lets it go and the swipe hides it.
-     */
-    private var fadingOut = false
-
-    /**
-     * Whether the entry comes into view at once rather than fading in, as rows and tiles alike read
-     * it: brought back by undo, its [presence] [Presence.Returning], it flies back into its place in
-     * view, as one its swipe is acting on, flying off or back, is in view already.
-     */
-    fun showsAtOnce(presence: Presence): Boolean = presence == Presence.Returning || acting
 
     /**
      * Whether the swipe holds the entry apart from the rest, which keeps it drawn above them: under a
@@ -174,8 +135,9 @@ internal class EntrySwipe {
     var place: LayoutCoordinates? = null
 
     /**
-     * How much of what the swipe shows behind the entry is in view: it fades out once an action
-     * has taken the entry away, and fades in as undoing brings the entry flying back over it.
+     * How much of what the swipe shows behind the entry is in view: a container may fade it out as
+     * it fades out an entry an action has taken away, and it fades in as undoing brings the entry
+     * flying back over it.
      */
     val backdrop = Animatable(1f)
 
@@ -222,7 +184,7 @@ internal class EntrySwipe {
     fun configure(setup: SwipeSetup) {
         this.setup = setup
         // A row deleted above one still held moves it up a place, and its neighbours with it.
-        pull?.index = setup.index
+        pull?.index = setup.handle.container.index
         rtl = setup.rtl
     }
 
@@ -234,14 +196,14 @@ internal class EntrySwipe {
     fun start() {
         val setup = this.setup
         val list = setup.list
-        val magnet = setup.magnet
+        val handle = setup.handle
+        val magnet = handle.magnet
         release?.cancel()
         // One caught waiting for its turn to fly back, or on its way, is the finger's from here.
-        list.departures.caught(setup.entry.text, this)
+        list.departures.caught(handle.key, this)
         list.scope.launch { backdrop.snapTo(1f) }
         acting = false
         hidden = false
-        fadingOut = false
         raised = true
         shift.value.updateBounds(null, null)
         tracker.resetTracking()
@@ -252,7 +214,7 @@ internal class EntrySwipe {
         // finger's travel that shows the entry where it is depends on which it is taken as: attached
         // while it shows less than an attached entry can, loose beyond that.
         val loose = abs(from) >= PULLED_SHARE * setup.detachAt
-        val swiped = Pull(setup.entry.text, setup.group, setup.index, rtl).apply {
+        val swiped = Pull(handle.key, handle.container.group, handle.container.index, rtl).apply {
             finger = if (loose) from else from / PULLED_SHARE
             if (loose) phase = PullPhase.Detached
         }
@@ -331,10 +293,11 @@ internal class EntrySwipe {
     /**
      * Lets the entry go at [velocity]. Let go to act, it flies off toward the side it was swiped to,
      * aimed past the window's edge on that side and stopped once it has left, as [flyDistance] gives,
-     * so the action follows at once. A favorite swipe slides it back once done, unless
-     * [SwipeSetup.leavesOnFavorite]. A delete swipe leaves the swipe with the list's departures,
-     * under the undo session the deletion gives, while undoing can bring the entry back. A drag the
-     * page refused holds no pull, so its end lets nothing go.
+     * so the action follows at once. Once done, it slides back into its place, unless the action
+     * takes it out of its container, as [EntryContainer.takesAway] tells; the container then fades
+     * it out at its last place, and the swipe hides it there. A delete swipe leaves the swipe with
+     * the list's departures, under the undo session the deletion gives, while undoing can bring the
+     * entry back. A drag the page refused holds no pull, so its end lets nothing go.
      */
     fun stop(velocity: Float) {
         val swiped = holding ?: return
@@ -369,8 +332,8 @@ internal class EntrySwipe {
         // From here the release moves the entry, so it takes the shift over at once, before the
         // spring that followed the finger can step it again.
         release = list.scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            try {
-                shift.drive<Unit>(loop) {
+            val takenAway = try {
+                shift.drive(loop) {
                     if (acts) {
                         if (!detached) setup.haptics.threshold()
                         acting = true
@@ -381,28 +344,26 @@ internal class EntrySwipe {
                         if (edge > 0f) updateBounds(-edge, edge)
                         animateTo(side * edge * FLY_PAST, setup.settle, side * speed)
                         // Gone, the entry lets go of its neighbours as it acts, so they settle back at
-                        // once rather than once what the swipe showed behind it has faded, and the
-                        // rows the action moves are not taken for its neighbours meanwhile.
+                        // once rather than once it has faded at its last place, and the rows the
+                        // action moves are not taken for its neighbours meanwhile.
                         list.pulls.remove(swiped)
-                        val entry = setup.entry
-                        if ((side > 0f) != rtl) {
-                            setup.onFavorite(entry, !entry.favorite)
-                            if (!setup.leavesOnFavorite) {
-                                raised = false
-                                rejoin()
-                                animateTo(0f, setup.settle)
-                                acting = false
-                            } else {
-                                vanish()
-                            }
-                        } else {
-                            list.departures.depart(entry.text, this@EntrySwipe, setup.onDelete(entry))
-                            vanish()
+                        val handle = setup.handle
+                        val entry = handle.entry
+                        val action = if ((side > 0f) != rtl) SwipeAction.Favorite else SwipeAction.Delete
+                        when (action) {
+                            SwipeAction.Favorite -> handle.actions.onFavorite(entry, !entry.favorite)
+                            SwipeAction.Delete -> list.departures.depart(entry.text, this@EntrySwipe, handle.actions.onDelete(entry))
                         }
+                        if (handle.container.takesAway(action)) return@drive true
+                        raised = false
+                        rejoin()
+                        animateTo(0f, setup.settle)
+                        acting = false
                     } else {
                         rejoin()
                         animateTo(0f, setup.settle, flung)
                     }
+                    false
                 }
             } finally {
                 list.pulls.remove(swiped)
@@ -411,6 +372,12 @@ internal class EntrySwipe {
                     // Let go, it leans with the other fingers again, from rest.
                     leanHold?.cancel()
                 }
+            }
+            // Taken away and out of the window, the entry fades once at its last place, as its
+            // container fades it, and is then hidden there.
+            if (takenAway) {
+                setup.handle.container.onTakenAway(setup.handle)
+                hidden = true
             }
         }
     }
@@ -421,54 +388,34 @@ internal class EntrySwipe {
      * ending at rest, rather than reaching its place first and then leaning out to them.
      */
     private fun rejoin() {
-        setup.magnet.lean.animateWith(setup.settle, 0f)
+        setup.handle.magnet.lean.animateWith(setup.settle, 0f)
         leanHold?.cancel()
-    }
-
-    /** A composition of the entry takes the swipe up, until it calls [detach]. */
-    fun attach() {
-        compositions++
     }
 
     /**
      * A composition of the entry lets the swipe go. An entry it leaves under a finger leans with the
-     * other fingers again. Once no composition holds it, one its container was fading out has gone,
-     * so the swipe hides it, as it hides one it has faded itself.
+     * other fingers again.
      */
     fun detach() {
         leanHold?.cancel()
-        compositions--
-        if (compositions == 0 && fadingOut) {
-            fadingOut = false
-            hidden = true
-        }
     }
 
     /**
-     * Takes the entry its action has taken away, already out of the window, from view, fading it out
-     * once at its last place. A container that fades it itself, as [SwipeSetup.containerFades] tells,
-     * does so as it lets the entry go, so what the swipe shows behind it stays in view until then and
-     * the entry is [hidden] once it has gone; one already gone is hidden at once. Otherwise what the
-     * swipe showed behind the entry fades, and the entry is then [hidden] where it is.
+     * Fades what the swipe shows behind the entry out, for a container whose entry taken away shows
+     * nothing else at its last place, returning once it has faded.
      */
-    private suspend fun vanish() {
-        if (setup.containerFades) {
-            if (compositions == 0) hidden = true else fadingOut = true
-            return
-        }
+    suspend fun fadeOutBackdrop() {
         backdrop.animateTo(0f, setup.fade)
-        hidden = true
     }
 
     /**
      * Brings an entry that flew off back into its place, as when its deletion is undone, returning
      * once it is there and what the swipe showed behind it has faded back in. It comes back without
      * its raised look, as an entry let go to come back does. What the swipe shows behind it is out of
-     * view before the entry shows again, as a row its container faded out left it in view.
+     * view before the entry shows again, as a container that faded the whole entry out left it in view.
      */
     suspend fun comeBack() {
         release?.cancel()
-        fadingOut = false
         backdrop.snapTo(0f)
         hidden = false
         raised = false
@@ -481,82 +428,6 @@ internal class EntrySwipe {
             acting = false
         }
     }
-}
-
-/**
- * The swipe of [entry], at [index] of [group] in [list], leaning [magnet]'s neighbours. Let go to
- * act, it flies off out of the window toward the side it was swiped to, as [EntrySwipe.stop] tells.
- * Its container, the list for a row and the tiles for a tile, takes [swipe] up for it from the
- * list's departures, which hand an entry composed again after it left the swipe it left with, so its
- * placement can read how it shows, and tells through [containerFades] whether it fades the entry out
- * itself once the entry is taken away. Brought back by undo, the entry flies back into its place in
- * its turn, once it is [listed] again rather than only composed while it leaves.
- */
-@Composable
-internal fun rememberEntrySwipe(
-    entry: HistoryEntry,
-    group: Any,
-    index: Int,
-    list: MagneticList,
-    magnet: Magnet,
-    onDelete: (HistoryEntry) -> Long,
-    onFavorite: (HistoryEntry, Boolean) -> Unit,
-    swipe: EntrySwipe,
-    containerFades: Boolean,
-    leavesOnFavorite: Boolean = false,
-    listed: Boolean = true,
-): EntrySwipe {
-    val context = LocalContext.current
-    val haptics = rememberHaptics()
-    val swipeHaptics = remember(list) { list.haptics(context, haptics) }
-    val density = LocalDensity.current
-    val motion = MaterialTheme.motionScheme
-    val setup = SwipeSetup(
-        entry = entry,
-        group = group,
-        index = index,
-        rtl = LocalLayoutDirection.current == LayoutDirection.Rtl,
-        list = list,
-        magnet = magnet,
-        haptics = swipeHaptics,
-        detachAt = with(density) { DETACH_AT.toPx() },
-        attachAt = with(density) { ATTACH_AT.toPx() },
-        dismissVelocity = with(density) { DISMISS_VELOCITY.toPx() },
-        minDismissVelocity = with(density) { MIN_DISMISS_VELOCITY.toPx() },
-        settle = motion.defaultSpatialSpec<Float>(),
-        // Coming loose, rejoining and being caught are short moves to keep up with the finger.
-        quick = motion.fastSpatialSpec<Float>(),
-        fade = motion.defaultEffectsSpec<Float>(),
-        window = LocalWindowInfo.current,
-        shadow = with(density) { RAISED_ELEVATION.toPx() },
-        onDelete = onDelete,
-        onFavorite = onFavorite,
-        leavesOnFavorite = leavesOnFavorite,
-        containerFades = containerFades,
-    )
-    // Handed to the swipe once the composition it comes from is kept, never while it is composed.
-    SideEffect { swipe.configure(setup) }
-
-    LaunchedEffect(swipe.pull) {
-        swipe.pull?.let { swipe.follow(it) }
-    }
-    DisposableEffect(list) {
-        swipe.attach()
-        onDispose {
-            swipe.pull?.let { list.pulls.remove(it) }
-            swipe.detach()
-        }
-    }
-    // An entry swiped away and brought back by undo flies back from where it went, whether it is
-    // composed again for that or was still composed, as a row still fading out is.
-    val back = listed && list.departures.presenceOf(entry.text) == Presence.Returning
-    LaunchedEffect(back) {
-        if (back) list.departures.returnInTurn(entry.text, swipe)
-    }
-    LaunchedEffect(swipe.direction, entry.favorite) {
-        if (swipe.direction == SwipeToDismissBoxValue.Settled) swipe.becomesFavorite = !entry.favorite
-    }
-    return swipe
 }
 
 /**

@@ -7,6 +7,7 @@ import io.github.lcebot.ferryqr.content.Classifier
 import io.github.lcebot.ferryqr.content.Kind
 import io.github.lcebot.ferryqr.content.Payload
 import io.github.lcebot.ferryqr.content.SensitiveKind
+import io.github.lcebot.ferryqr.content.TextPayload
 import io.github.lcebot.ferryqr.content.kindOf
 import io.github.lcebot.ferryqr.content.sensitiveKind
 
@@ -28,7 +29,16 @@ private const val CACHED = 4096
  */
 class ReadContent private constructor(val text: String, val format: String) {
 
-    val payload: Payload = Classifier.classify(text, format)
+    /**
+     * Scanned content is untrusted, and content no parser can make sense of, however malformed, is
+     * taken as plain text, as a card that fails on it is, so reading it never throws on whatever
+     * thread reads it, the analysis thread included.
+     */
+    val payload: Payload = try {
+        Classifier.classify(text, format)
+    } catch (e: Exception) {
+        TextPayload(text)
+    }
 
     val kind: Kind = kindOf(payload)
 

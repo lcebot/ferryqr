@@ -99,7 +99,6 @@ import androidx.compose.ui.util.lerp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.lcebot.ferryqr.LongCodeEnlarge
 import io.github.lcebot.ferryqr.R
-import io.github.lcebot.ferryqr.dispatch.CardAction
 import io.github.lcebot.ferryqr.generate.CodeDrawing
 import io.github.lcebot.ferryqr.generate.CodeProblem
 import io.github.lcebot.ferryqr.generate.CodeType
@@ -128,8 +127,12 @@ fun GeneratorScreen(onBack: () -> Unit) {
     val haptics = rememberHaptics()
     val snackbar = remember { SnackbarHostState() }
     // Handing the text to an app is followed as a result card's actions are, though the page stays.
+    // An app waiting for the module only says why it cannot take the text.
     val results = rememberActionResultHandler(snackbar)
-    val onAction: (CardAction) -> Unit = { action -> activity?.let { results.run(it, action) } }
+    val onSend: (SendApp) -> Unit = { app ->
+        val refusal = app.refusal
+        if (refusal != null) results.refuse(refusal) else activity?.let { results.run(it, app.action) }
+    }
     val settings = rememberAppSettings()
     val state = rememberGeneratorState(settings)
     val enlarge by settings.longCodeEnlarge.flow.collectAsStateWithLifecycle()
@@ -210,7 +213,7 @@ fun GeneratorScreen(onBack: () -> Unit) {
                     FormatChips(state, edgeStart = if (sideBySide) 0.dp else PAGE_PADDING, edgeEnd = PAGE_PADDING, onMore = openPicker)
                 },
                 code = { GeneratorCodeArea(state, enlarge, onChangeFormat = openPicker) },
-                toolbar = { GeneratorToolbar(state, toolbarRoom, onAction, results::message) },
+                toolbar = { GeneratorToolbar(state, toolbarRoom, onSend, results::message) },
                 field = { lines ->
                     GeneratorField(
                         state = state.field,
@@ -515,7 +518,7 @@ private fun GeneratorCodeArea(state: GeneratorState, enlarge: LongCodeEnlarge, o
 private fun GeneratorToolbar(
     state: GeneratorState,
     room: Dp,
-    onAction: (CardAction) -> Unit,
+    onSend: (SendApp) -> Unit,
     onMessage: (Int) -> Unit,
 ) {
     val apps = rememberToolbarApps(state.field, room)
@@ -540,7 +543,7 @@ private fun GeneratorToolbar(
             }
         },
     ) {
-        GeneratorAppGroup(apps, enabled = state.hasText, onAction = onAction)
+        GeneratorAppGroup(apps, enabled = state.hasText, onSend = onSend)
     }
 }
 

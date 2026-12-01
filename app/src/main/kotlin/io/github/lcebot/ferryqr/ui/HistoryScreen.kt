@@ -126,7 +126,7 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
     val barFade = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
     val barResize = MaterialTheme.motionScheme.fastSpatialSpec<IntSize>()
     val pageFade = MaterialTheme.motionScheme.slowEffectsSpec<Float>()
-    val board = remember(magnetic, favoriteDrag) { TileBoard(magnetic, favoriteDrag) }
+    val board = remember(favoriteDrag) { TileBoard(favoriteDrag) }
     val favoriting = rememberFavoriteRequester()
     val messages = rememberHistoryMessages(vm, snackbar)
 
@@ -322,29 +322,27 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
                                 // composition as it moves and changes its look on its own motion.
                                 is HistoryItem.Row -> {
                                     val entry = item.entry
-                                    // Taken up here rather than in the row, so the row's placement
-                                    // reads how it shows as its tile's does.
-                                    val swipe = remember { magnetic.departures.swipeFor(entry.text) }
-                                    val presence = magnetic.departures.presenceOf(entry.text)
-                                    val moving = animateRow(itemsMove, swipe.showsAtOnce(presence))
                                     val favorite = item.favorite
+                                    val reordering = favorite && favoriteDrag.active
                                     val grip = if (!favorite) null else {
                                         rememberFavoriteGrip(entry.text, favoriteDrag, listDrag, alongList = true) { settle }
                                     }
-                                    EntryRow(
+                                    // Taken up here rather than in the row, so the row's placement
+                                    // reads how it shows as its tile's does.
+                                    val handle = rememberEntryHandle(
                                         entry = entry,
-                                        listed = lists?.namesOf(entry),
-                                        group = item.group,
-                                        index = item.index,
-                                        count = item.count,
+                                        container = ListContainer(entry.text, item.group, item.index, item.count, reordering),
                                         list = magnetic,
-                                        actions = actions,
                                         session = favoriteDrag,
-                                        swipe = swipe,
+                                        actions = actions,
+                                        grip = grip?.takeIf { reordering },
+                                    )
+                                    val moving = animateRow(itemsMove, handle.showsAtOnce)
+                                    EntryRow(
+                                        handle = handle,
+                                        listed = lists?.namesOf(entry),
                                         modifier = if (favorite) listDrag.rowModifier(entry.text, item.index, item.count, moving) else moving,
-                                        reordering = favorite && favoriteDrag.active,
-                                        lifted = favorite && favoriteDrag.isHeld(entry.text),
-                                        grip = grip,
+                                        reordering = reordering,
                                     )
                                 }
                             }
@@ -395,11 +393,10 @@ private fun HistoryCount(count: Int, fade: FiniteAnimationSpec<Float>) {
 
 /**
  * Rows and headers fade in and out and slide to their new places with the theme's motion while
- * they [move]; otherwise they take their places at once. A row that [showsAtOnce], as its swipe
+ * they [move]; otherwise they take their places at once. A row that [showsAtOnce], as its handle
  * tells, such as one flying back into its place once undo brought it back, is in view as it comes
  * rather than fading in. A row its swipe takes away fades out at its last place on this fade alone,
- * as the rows around it close the gap, since its swipe leaves the fade to the list, as
- * [SwipeSetup.containerFades] tells.
+ * as the rows around it close the gap, as [ListContainer] leaves it to the list.
  *
  * An item that stops moving loses the whole modifier rather than only its placement spec: the list
  * carries a slide under way on with the spec it started with, and ends it only for an item left

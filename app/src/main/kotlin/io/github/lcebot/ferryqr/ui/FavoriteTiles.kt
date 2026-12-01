@@ -3,6 +3,7 @@
 package io.github.lcebot.ferryqr.ui
 
 import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
@@ -28,7 +29,6 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
@@ -145,7 +145,8 @@ internal fun FavoriteTiles(
 /**
  * One tile of the favorites, [record], showing [entry], or the entry it was last listed as while
  * [gone]. It is [index] in the order, of which [last] is the last place, and [listed] gives the
- * names the history lists show it by.
+ * names the history lists show it by. It comes and goes fading and growing or shrinking, and once
+ * gone it is let go of the board.
  */
 @Composable
 private fun TileSlot(
@@ -165,30 +166,23 @@ private fun TileSlot(
     onLift: () -> Unit,
 ) {
     val tile = record.key
-    val density = LocalDensity.current
-    val detachAt = with(density) { DETACH_AT.toPx() }
     val motion = MaterialTheme.motionScheme
     val showSpec = motion.defaultEffectsSpec<Float>()
     val growSpec = motion.defaultSpatialSpec<Float>()
-    val laidOut by rememberUpdatedState(arrangement)
     val grip = rememberFavoriteGrip(tile, session, board, alongList = false, settle = settleSpec)
     val visible = tileVisible(tile, gone, session, arrangement, rowsShown)
-    val magnet = rememberMagnet(list, tile, detachAt, NEAR_TILE_SHARE) { pull -> board.relation(pull, tile, laidOut) }
-    val swipe = rememberEntrySwipe(
+    val handle = rememberEntryHandle(
         entry = entry,
-        group = TILES_GROUP,
-        index = 0,
+        container = TileContainer(board, tile, gone, visible, arrangement, rowsShown),
         list = list,
-        magnet = magnet,
-        onDelete = actions.onDelete,
-        onFavorite = actions.onFavorite,
-        leavesOnFavorite = true,
-        listed = !gone,
-        swipe = record.swipe,
-        // The tiles keep a gone tile where it was until its swipe hides it, so the swipe's fade is
-        // the one a tile swiped away takes.
-        containerFades = false,
+        session = session,
+        actions = actions,
+        // Only a tile in view is picked up, since only one in view has a finger followed on it.
+        grip = grip.takeIf { visible },
     )
+    // The board places the tile by how its handle lifts it.
+    SideEffect { record.handle = handle }
+    val swipe = handle.swipe
     val presence = list.departures.presenceOf(tile)
     val hidden = swipe.hidden
     LaunchedEffect(visible, gone, presence, hidden) {
@@ -203,51 +197,37 @@ private fun TileSlot(
             // than fading in, as is one still flying off. Its place in a folded row is hidden, so
             // there it stays out of sight rather than flying in below the favorites, over the rows
             // under them.
-            swipe.showsAtOnce(presence) -> record.show.snap(visible)
+            handle.showsAtOnce -> record.show.snap(visible)
             else -> {
                 record.show.show(visible, showSpec, growSpec)
                 if (gone) board.forget(record)
             }
         }
     }
-    val spot = arrangement.byKey[tile]
-    val corners = if (spot != null && !gone) arrangement.cornersOf(spot, rowsShown) else ALL_INNER
-    val shape = rememberSegmentShape(corners, magnet)
-    val menu = remember { EntryMenuState() }
-    val touch = rememberPageTouch(list.operations)
     val moreLabel = stringResource(R.string.entry_more)
     val earlier = stringResource(R.string.favorite_move_earlier)
     val later = stringResource(R.string.favorite_move_later)
+    val touch = handle.touch
+    val menu = handle.menu
     SwipeableEntry(
-        entry = entry,
-        swipe = swipe,
-        magnet = magnet,
-        shape = shape,
-        menu = menu,
-        actions = actions,
-        touch = touch,
-        modifier = Modifier.graphicsLayer {
+        handle,
+        Modifier.graphicsLayer {
             alpha = record.show.alpha.value
             scaleX = record.show.scale.value
             scaleY = record.show.scale.value
         },
-        // A favorite gliding into its place is the drag session's until it lands.
-        swipeEnabled = visible && !session.isMoving(tile),
-        // Only a tile in view is picked up, since only one in view has a finger followed on it; its
-        // menu, which it opens as it is lifted, closes as it is dragged.
-        gestures = Modifier.favoriteHold(grip.takeIf { visible }, onDragged = { menu.expanded = false }),
-        menuShown = !gone,
     ) {
         FavoriteTile(
             // Kept with the tile, so one fading out still shows its name.
             names = rememberNames(entry, listed),
-            shape = shape,
-            lifted = session.isHeld(tile),
+            shape = handle.shape,
+            interactions = handle.interactions,
             raised = swipe.raised,
             // While another tile is in hand, a tap opens nothing.
             onClick = touch.unlessBusy { if (visible) actions.onOpen(entry) },
+            // Its menu, which it opens as it is lifted, closes as it is dragged.
             onLongClick = touch.unlessBusy {
-                if (grip.pickUp(touch, pressed = true)) {
+                if (handle.grip?.pickUp(touch, pressed = true) == true) {
                     onLift()
                     menu.expanded = true
                 }
@@ -271,16 +251,48 @@ private fun TileSlot(
 private val ALL_INNER = SegmentCorners(topStart = false, topEnd = false, bottomStart = false, bottomEnd = false)
 
 /**
+ * A tile among the favorites, [key], as composed with [arrangement] and [rowsShown] of its rows in
+ * view: [gone] once it has left the favorites and is only kept while it leaves, and taking swipes
+ * while [visible]. The tiles all lean and round with a pull on any of them, as [TileBoard.relation]
+ * relates them, and a tile takes the large corners along the outline of the rows shown. A tile
+ * swiped away leaves the favorites whether deleted or taken out of them, and the tiles keep it in
+ * place while what its swipe showed behind it, all that is left of it there, fades out.
+ */
+private class TileContainer(
+    private val board: TileBoard,
+    private val key: String,
+    gone: Boolean,
+    visible: Boolean,
+    private val arrangement: TileArrangement,
+    rowsShown: Int,
+) : EntryContainer {
+    override val group: Any get() = TILES_GROUP
+    override val index: Int get() = 0
+    override val nearestShare: Float get() = NEAR_TILE_SHARE
+    override val rounds: Int get() = Corners.ALL
+    override val corners = arrangement.byKey[key]?.takeIf { !gone }?.let { arrangement.cornersOf(it, rowsShown) } ?: ALL_INNER
+    override val takesSwipes = visible
+    override val listed = !gone
+
+    override fun relation(pull: Pull): Relation? = board.relation(pull, key, arrangement)
+
+    override fun takesAway(action: SwipeAction): Boolean = true
+
+    override suspend fun onTakenAway(handle: EntryHandle) = handle.swipe.fadeOutBackdrop()
+}
+
+/**
  * One favorite as a tile: its icon, and its name over its kind, as [names] give them, in
- * the list item's own padding, colours, press shape and dragged look, with the avatar and title a
- * history row has. While [raised], held by a finger or flying off, it takes the raised elevation a
- * swiped row takes too. Its long press, [onLongClick], is the list item's own, as a row's is.
+ * the list item's own padding, colours, press shape and dragged look, which [interactions] give it
+ * while it is in hand, with the avatar and title a history row has. While [raised], held by a finger
+ * or flying off, it takes the raised elevation a swiped row takes too. Its long press,
+ * [onLongClick], is the list item's own, as a row's is.
  */
 @Composable
 private fun FavoriteTile(
     names: ContentNames,
     shape: Shape,
-    lifted: Boolean,
+    interactions: MutableInteractionSource,
     raised: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
@@ -290,7 +302,7 @@ private fun FavoriteTile(
         onClick = onClick,
         onLongClick = onLongClick,
         modifier = modifier,
-        interactionSource = rememberLiftedInteraction(lifted),
+        interactionSource = interactions,
         verticalAlignment = Alignment.CenterVertically,
         leadingContent = { EntryAvatar(names.kind.icon, favorite = true) },
         supportingContent = { Text(stringResource(names.kind.label), maxLines = 1, overflow = TextOverflow.Ellipsis) },

@@ -34,10 +34,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -125,17 +125,14 @@ private fun <T> AppearingItems(
     content: @Composable (item: T, leaving: Boolean) -> Unit,
 ) {
     val current = items.associateBy(keyOf)
-    // Every item in sight, those still leaving included, each where it was among the rest.
-    val shown = remember { items.toMutableStateList() }
+    // Every item in sight, those still leaving included, each where it was among the rest. Merged
+    // in the composition where the items change, so newcomers take their places in the same frame as
+    // leavers start out, and whatever resizes around them aims at the final layout from the start.
+    val last = remember { Last(items) }
+    var departed by remember { mutableIntStateOf(0) }
+    val shown = remember(items, departed) { mergeLeaving(last.value, items, keyOf, current) }
+    SideEffect { last.value = shown }
     val opening = remember { current.keys.toMutableSet() }
-    LaunchedEffect(items) {
-        val merged = items.toMutableList()
-        shown.forEachIndexed { index, item ->
-            if (keyOf(item) !in current) merged.add(index.coerceAtMost(merged.size), item)
-        }
-        shown.clear()
-        shown.addAll(merged)
-    }
     shown.forEach { item ->
         val itemKey = keyOf(item)
         key(itemKey) {
@@ -148,11 +145,21 @@ private fun <T> AppearingItems(
             if (visible.isIdle && !visible.currentState) {
                 LaunchedEffect(Unit) {
                     opening -= itemKey
-                    shown.removeAll { keyOf(it) == itemKey }
+                    last.value = last.value.filterNot { keyOf(it) == itemKey }
+                    departed++
                 }
             }
         }
     }
+}
+
+/** [items], with those of [shown] that have left ([current] lacks their keys) kept where they were among the rest. */
+private fun <T> mergeLeaving(shown: List<T>, items: List<T>, keyOf: (T) -> Any, current: Map<Any, T>): List<T> {
+    val merged = items.toMutableList()
+    shown.forEachIndexed { index, item ->
+        if (keyOf(item) !in current) merged.add(index.coerceAtMost(merged.size), item)
+    }
+    return merged
 }
 
 /**
@@ -218,9 +225,10 @@ private const val APPEARING_SCALE = 0.8f
  */
 @Composable
 private fun ActionButton(action: CardAction, primary: Boolean, leaving: Boolean, onAction: (CardAction) -> Unit) {
-    val offered = remember { OfferedLook(primary) }
-    if (!leaving) SideEffect { offered.primary = primary }
-    val filledLook = if (leaving) offered.primary else primary
+    // Whether the button was the primary one the last time it was offered.
+    val offered = remember { Last(primary) }
+    if (!leaving) SideEffect { offered.value = primary }
+    val filledLook = if (leaving) offered.value else primary
     val filled = ButtonDefaults.buttonColors()
     val tonal = ButtonDefaults.filledTonalButtonColors()
     val spec = MaterialTheme.motionScheme.fastEffectsSpec<Color>()
@@ -247,9 +255,6 @@ private fun ActionButton(action: CardAction, primary: Boolean, leaving: Boolean,
     }
 }
 
-/** Whether an action's button was the primary one the last time it was offered. */
-private class OfferedLook(var primary: Boolean)
-
 /**
  * The [button] of [action], given what its tap does: run the action, or, for one that several apps
  * take, open a menu of them at the button, each called by its app's name, which runs the choice
@@ -271,7 +276,7 @@ private fun ActionTarget(action: CardAction, onAction: (CardAction) -> Unit, but
                 expanded = open,
                 onDismiss = { open = false },
                 apps = action.choices.map { choice -> SendApp(choice, choice.appName ?: labelOf(choice)) },
-                onAction = onAction,
+                onSend = { onAction(it.action) },
                 focusable = true,
             )
         }

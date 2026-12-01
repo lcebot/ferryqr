@@ -44,8 +44,6 @@ enum class ActionResult {
  * content keeps it, and so do actions that would look alike as icons. [choices] are the apps the
  * action may go to when several take it and none is the default, each an action of its own that
  * hands the content to that app; its button then offers them in a menu, and [run] is not used.
- * [blocked] says why the action cannot run, as for an app waiting for the module: a card leaves such
- * an action out, and the create page shows it disabled and says why when it is tapped.
  */
 data class CardAction(
     @param:StringRes val label: Int,
@@ -55,9 +53,27 @@ data class CardAction(
     val opens: Boolean = app != null,
     val labeled: Boolean = opens,
     val choices: List<CardAction> = emptyList(),
-    val blocked: String? = null,
     val run: (Activity) -> ActionResult,
 )
+
+/**
+ * What an app can do with content: take it through [action], or wait for the module. A card offers
+ * only the apps that are [Ready], and says in a note what one waiting needs; the create page shows
+ * one waiting as disabled, and says why when it is tapped.
+ */
+internal sealed interface AppOffer {
+    /** The action that hands the content to the app, named for how the app takes it. */
+    val action: CardAction
+
+    class Ready(override val action: CardAction) : AppOffer
+
+    /**
+     * The app waits for the module, which [note] asks for. Its [action] only names the app, for a
+     * page that shows the app all the same, and is never run, since the app can do nothing with the
+     * content until then.
+     */
+    class NeedsModule(override val action: CardAction, val note: String) : AppOffer
+}
 
 /**
  * What the result sheet shows. The first action is the primary one. [image] is the code itself: a

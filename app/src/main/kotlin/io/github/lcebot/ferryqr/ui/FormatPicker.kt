@@ -7,8 +7,9 @@ import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,7 +29,6 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -81,6 +81,15 @@ private val TILE_PADDING = 12.dp
  * quiet zones, which differ from format to format and would make some codes look far smaller.
  */
 private val PREVIEW_PADDING = 8.dp
+
+/** The check mark beside the selected format's name. */
+private val CHECK_SIZE = 18.dp
+
+/**
+ * How small the check mark is as it fades in and out. Scaled from part of its size rather than from
+ * nothing, so the spring's bounce never turns it inside out.
+ */
+private const val CHECK_HIDDEN_SCALE = 0.6f
 
 /** A format as the picker shows it: the code drawn in it, or why it cannot hold the text. */
 private class FormatOption(val type: CodeType, val preview: Bitmap?, val problem: CodeProblem?)
@@ -167,19 +176,18 @@ private fun FormatTile(type: CodeType, option: FormatOption?, selected: Boolean,
     val colors = MaterialTheme.colorScheme
     // The text, the preview's backdrop and the preview itself are small parts of the tile.
     val fade = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
+    val checkScale = MaterialTheme.motionScheme.fastSpatialSpec<Float>()
     val textAlpha by animateFloatAsState(if (available) 1f else 0.38f, fade, label = "format-text")
     val previewColor by animateColorAsState(
         if (available) Color.White else colors.surfaceContainerHighest,
         MaterialTheme.motionScheme.fastEffectsSpec(),
         label = "format-preview-color",
     )
-    Surface(
+    SelectableTile(
         selected = selected,
         onClick = onClick,
         enabled = option != null && available,
         shape = MaterialTheme.shapes.large,
-        color = colors.surfaceContainerHigh,
-        border = if (selected) BorderStroke(2.dp, colors.primary) else null,
         modifier = Modifier.fillMaxWidth().semantics { role = Role.RadioButton },
     ) {
         Column(Modifier.padding(TILE_PADDING), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -212,14 +220,27 @@ private fun FormatTile(type: CodeType, option: FormatOption?, selected: Boolean,
                             .padding(horizontal = 6.dp, vertical = 2.dp),
                     )
                 }
-                if (selected) {
-                    Icon(painterResource(R.drawable.ic_check), contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
+                // The check keeps its slot while hidden, so the name beside it stays put as it fades.
+                Box(Modifier.size(CHECK_SIZE)) {
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = selected,
+                        enter = fadeIn(fade) + scaleIn(checkScale, initialScale = CHECK_HIDDEN_SCALE),
+                        exit = fadeOut(fade) + scaleOut(checkScale, targetScale = CHECK_HIDDEN_SCALE),
+                    ) {
+                        Icon(painterResource(R.drawable.ic_check), contentDescription = null, tint = colors.primary, modifier = Modifier.size(CHECK_SIZE))
+                    }
                 }
             }
+            // The note's own muted colour pairs with the tile's container, so it changes with the fill.
+            val noteColor by animateColorAsState(
+                if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant,
+                MaterialTheme.motionScheme.fastEffectsSpec(),
+                label = "format-note",
+            )
             Text(
                 stringResource(type.note),
                 style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurfaceVariant,
+                color = noteColor,
                 modifier = Modifier.graphicsLayer { alpha = textAlpha },
             )
         }

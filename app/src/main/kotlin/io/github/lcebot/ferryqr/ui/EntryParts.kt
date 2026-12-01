@@ -69,6 +69,7 @@ import kotlin.math.roundToInt
 /*
  * The parts the history's rows and the favorites' tiles share: how an entry is named and shown, its
  * swipe with what it shows behind the entry, its long-press menu, and how far it flies to leave.
+ * What an entry holds and how its container bears on it are in [EntryHandle].
  */
 
 /**
@@ -210,43 +211,24 @@ internal class EntryMenuState {
 }
 
 /**
- * Whether an entry is drawn above its neighbours, a row above the rows and a tile above the tiles:
- * while its swipe holds it apart, and while it is in hand in [session] or gliding into its place,
- * so its raised shadow falls over what it passes rather than under it. Its raised look is set down
- * as it heads home, as [EntrySwipe.raised] and a favorite let go both tell, while it stays above
- * until it is back, so its shadow has settled before it is drawn among the others again.
- */
-internal fun entryLifted(swipe: EntrySwipe, session: FavoriteDragSession, key: String): Boolean =
-    swipe.engaged || session.isMoving(key)
-
-/**
- * An entry that swipes as a notification does, for a row or a tile, which gives its own [content]
- * and [shape]. Behind the content, what the swipe shows takes the entry's shape, leans as far as
- * [magnet] leans it, and fades as the swipe's backdrop does; the content moves by the swipe's shift
- * and the entry's lean, on whole pixels. Once its swipe holds it [hidden][EntrySwipe.hidden], the
- * entry keeps its room but is not placed, so it neither shows nor takes a touch, its gestures
- * included. Every touch on the entry, its handle included, is held as [touch], the one operation
- * of the page the entry's tap, long press, swipe and pick-up all belong to. The entry's [menu] opens
- * where the touch went down, while [menuShown]. [modifier] comes before the swipe's gestures and
- * [gestures] after them, so the entry's own gestures see each touch before the swipe does.
- * [swipeEnabled] is false where the entry takes no swipes; a swipe the page's other operations
- * refuse is refused as its drag starts, as [entrySwipe] weighs it.
+ * An entry that swipes as a notification does, for a row or a tile, drawn as [handle] gives it, with
+ * the row's or the tile's own [content]. Behind the content, what the swipe shows takes the entry's
+ * shape, leans as far as its magnet leans it, and fades as the swipe's backdrop does; the content
+ * moves by the swipe's shift and the entry's lean, on whole pixels. Once its swipe holds it
+ * [hidden][EntrySwipe.hidden], the entry keeps its room but is not placed, so it neither shows nor
+ * takes a touch, its gestures included. Every touch on the entry, its handle included, is held as
+ * the handle's touch, the one operation of the page the entry's tap, long press, swipe and pick-up
+ * all belong to. The entry's menu opens where the touch went down, while the entry is listed, and
+ * closes as the entry is dragged. [modifier] comes before the swipe's gestures and the pick-up after
+ * them, so the entry's own gestures see each touch before the swipe does. The entry swipes while
+ * [EntryHandle.swipeEnabled]; a swipe the page's other operations refuse is refused as its drag
+ * starts, as [entrySwipe] weighs it.
  */
 @Composable
-internal fun SwipeableEntry(
-    entry: HistoryEntry,
-    swipe: EntrySwipe,
-    magnet: Magnet,
-    shape: Shape,
-    menu: EntryMenuState,
-    actions: EntryActions,
-    touch: PageTouch,
-    modifier: Modifier = Modifier,
-    swipeEnabled: Boolean = true,
-    gestures: Modifier = Modifier,
-    menuShown: Boolean = true,
-    content: @Composable () -> Unit,
-) {
+internal fun SwipeableEntry(handle: EntryHandle, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    val swipe = handle.swipe
+    val magnet = handle.magnet
+    val menu = handle.menu
     Box(
         modifier
             .layout { measurable, constraints ->
@@ -255,15 +237,15 @@ internal fun SwipeableEntry(
                 // measuring or composing it again.
                 layout(placeable.width, placeable.height) { if (!swipe.hidden) placeable.place(0, 0) }
             }
-            .trackTouch(touch) { menu.at = it }
-            .entrySwipe(swipe, touch, swipeEnabled)
-            .then(gestures),
+            .trackTouch(handle.touch) { menu.at = it }
+            .entrySwipe(swipe, handle.touch, handle.swipeEnabled)
+            .favoriteHold(handle.grip, onDragged = { menu.expanded = false }),
     ) {
         SwipeBackground(
             swipe.direction,
             swipe.armed,
             swipe.becomesFavorite,
-            shape,
+            handle.shape,
             Modifier.matchParentSize().graphicsLayer {
                 translationX = onWholePixels(magnet.backdrop.value.value)
                 alpha = swipe.backdrop.value
@@ -277,11 +259,11 @@ internal fun SwipeableEntry(
             content()
         }
         EntryMenu(
-            entry = entry,
+            entry = handle.entry,
             at = { menu.at },
-            expanded = menu.expanded && menuShown,
+            expanded = menu.expanded && handle.container.listed,
             onDismiss = { menu.expanded = false },
-            actions = actions,
+            actions = handle.actions,
         )
     }
 }

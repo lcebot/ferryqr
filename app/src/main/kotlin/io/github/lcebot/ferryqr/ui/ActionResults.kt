@@ -54,7 +54,7 @@ internal fun CardSheet(
         { action ->
             once {
                 val result = results.run(activity, action)
-                if (result == null || result == ActionResult.Copied || result == ActionResult.Unavailable) once.resumed()
+                if (result == ActionResult.Copied || result == ActionResult.Unavailable) once.resumed()
             }
         }
     }
@@ -86,17 +86,13 @@ internal class ActionResults(
         scope.launch { snackbar.showLatest(text) }
     }
 
-    /**
-     * Runs [action] in [activity] and follows how it went, which it returns. A blocked action runs
-     * nothing and says why, and returns null.
-     */
-    fun run(activity: Activity, action: CardAction): ActionResult? {
-        action.blocked?.let { reason ->
-            haptics.reject()
-            show(reason)
-            return null
-        }
-        return action.run(activity).also(::follow)
+    /** Runs [action] in [activity] and follows how it went, which it returns. */
+    fun run(activity: Activity, action: CardAction): ActionResult = action.run(activity).also(::follow)
+
+    /** Says why something tapped cannot run, as for an app that waits for the module, and lets the user feel it. */
+    fun refuse(reason: String) {
+        haptics.reject()
+        show(reason)
     }
 
     private fun follow(result: ActionResult) {

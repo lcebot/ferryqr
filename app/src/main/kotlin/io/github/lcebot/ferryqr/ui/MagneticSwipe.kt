@@ -211,14 +211,3 @@ internal fun rememberMagnet(
     }
     return magnet
 }
-
-/**
- * The magnet of the row at [index] of [group], as [rowRelation] relates it to each pull. A row
- * rounds its corners in pairs along its top and bottom edges, so it follows only the corners at its
- * start.
- */
-@Composable
-internal fun rememberRowMagnet(list: MagneticList, key: Any, group: Any, index: Int, detachAt: Float): Magnet {
-    val place by rememberUpdatedState(Triple(key, group, index))
-    return rememberMagnet(list, key, detachAt, leanShare(1), Corners.START) { pull -> rowRelation(pull, place) }
-}

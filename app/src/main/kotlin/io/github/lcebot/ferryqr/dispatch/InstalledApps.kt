@@ -26,11 +26,25 @@ private const val APP_CACHE = 32
 internal class AppGlyph(val image: Bitmap, val themed: Boolean)
 
 /**
+ * What the ferry page shows that only the package manager and the system's services can say: which
+ * of the apps FerryQR reaches are installed, which features this device has, where each kind of
+ * content goes, and what the apps it goes to are called.
+ */
+internal class SystemFacts(
+    private val installedPackages: Set<String>,
+    val supported: Set<SystemFeature>,
+    val handling: Map<DefaultApp, Handling>,
+    val labels: Map<String, String>,
+) {
+    fun installed(pkg: String) = pkg in installedPackages
+}
+
+/**
  * What FerryQR keeps for the whole process about the apps installed: the browsers, which every link
- * card asks for, and what apps are called and the icons drawn of them, which every card, the create
- * page and the ferry page show. It only has to be current when a page refreshes itself, which calls
- * [invalidate], since apps may have been installed, removed or updated, or a default browser chosen,
- * while FerryQR was away.
+ * card asks for, what apps are called and the icons drawn of them, which every card, the create
+ * page and the ferry page show, and the [SystemFacts] the ferry page read last. It only has to be
+ * current when a page refreshes itself, which calls [invalidate], since apps may have been
+ * installed, removed or updated, or a default browser chosen, while FerryQR was away.
  */
 internal object InstalledApps {
 
@@ -98,12 +112,40 @@ internal object InstalledApps {
         return glyph
     }
 
-    /** Lets go of what was learned about the installed apps, for a page that refreshes itself. */
+    /**
+     * The last [SystemFacts] read in this process. A ferry page opened again, or rebuilt for a new
+     * configuration, starts from them rather than from blank statuses, and corrects them once its
+     * own read is in.
+     */
+    @Volatile
+    var lastSystemFacts: SystemFacts? = null
+        private set
+
+    /**
+     * Asks everything [SystemFacts] holds in one pass, which belongs off the main thread as each
+     * question is a binder call, and keeps the answer as [lastSystemFacts].
+     */
+    fun readSystemFacts(context: Context): SystemFacts {
+        val env = FerryEnv(context)
+        val handling = DefaultApps.all.associateWith { it.handling(env) }
+        return SystemFacts(
+            installedPackages = ActiveFerries.all.filter { it.installed(env) }.mapTo(HashSet()) { it.pkg },
+            supported = SystemFeatures.all.filterTo(HashSet()) { it.supported(env) },
+            handling = handling,
+            labels = handling.values.filterIsInstance<Handling.App>()
+                .mapNotNull { app -> label(context, app.pkg)?.let { app.pkg to it } }
+                .toMap(),
+        ).also { lastSystemFacts = it }
+    }
+
+    /**
+     * Lets go of what was learned about the installed apps, for a page that refreshes itself. The
+     * glyphs and [lastSystemFacts] stay as starting values until they are read again, so a page
+     * refreshing itself never empties the icons and statuses it shows.
+     */
     fun invalidate() {
         browsers = null
         labels.evictAll()
-        // The glyphs stay to be shown until each is drawn again, so a page refreshing itself never
-        // empties the icons it shows.
         generation.incrementAndGet()
     }
 

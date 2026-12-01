@@ -73,11 +73,15 @@ internal class TileShow(visible: Boolean) {
 
 /**
  * One tile, kept from when it first shows until it has left: the [entry] it was last listed as, so
- * one leaving still shows it, how far it has come into view, its [swipe], and where it is drawn.
+ * one leaving still shows it, how far it has come into view, the [handle] it was last composed with,
+ * and where it is drawn.
  */
-internal class TileRecord(var entry: HistoryEntry, visible: Boolean, val swipe: EntrySwipe) {
+internal class TileRecord(var entry: HistoryEntry, visible: Boolean) {
     val key: String = entry.text
     val show = TileShow(visible)
+
+    /** The tile's handle as its composition last kept it, which tells how the tile is drawn among the others. */
+    var handle: EntryHandle? = null
 
     /**
      * Where the tile in its place is drawn, and how wide, while it moves to a new place, whose width
@@ -96,13 +100,13 @@ internal class TileRecord(var entry: HistoryEntry, visible: Boolean, val swipe: 
     val drawnAt: Rect? get() = motion.takeIf { it.placed }?.value?.value
 
     /**
-     * How the tile is drawn among the others, from how far it has come into view and what its swipe
-     * holds, while it is [visible] in its place or in hand, raised as [entryLifted] raises a row
-     * while it moves in [session] or its swipe holds it apart.
+     * How the tile is drawn among the others, from how far it has come into view and how its handle
+     * lifts it, while it is [visible] in its place or in hand, raised as [EntryHandle.lifted] raises
+     * a row.
      */
-    fun drawing(visible: Boolean, session: FavoriteDragSession): TileDrawing = when {
+    fun drawing(visible: Boolean): TileDrawing = when {
         !visible && show.alpha.value == 0f -> TileDrawing.Hidden
-        entryLifted(swipe, session, key) -> TileDrawing.Lifted
+        handle?.lifted == true -> TileDrawing.Lifted
         visible -> TileDrawing.Resting
         else -> TileDrawing.Leaving
     }
@@ -148,14 +152,14 @@ internal fun tileVisible(tile: String, gone: Boolean, session: FavoriteDragSessi
  * The favorites as tiles, in one place for the page and for [session], which moves a tile in hand
  * through it as its [FavoriteDragLayout]. It keeps each tile's [TileRecord] from when it first shows
  * until it has left: faded out, or flown off and let go once undoing can no longer bring it back,
- * those deleted waiting with [list]'s departures meanwhile. What the tiles are laid out from comes
+ * those deleted waiting with the list's departures meanwhile. What the tiles are laid out from comes
  * from their composition through [composed], and only measuring, which alone knows how tall their
  * rows come out, tells where the tiles and the drop zone go. It leaves those places as [targets] and
  * [zoneTarget], and [follow] and the [zone] move what is drawn toward them, so measuring starts
  * nothing itself. The gestures act on what is on screen between compositions.
  */
 @Stable
-internal class TileBoard(private val list: MagneticList, private val session: FavoriteDragSession) : FavoriteDragLayout {
+internal class TileBoard(private val session: FavoriteDragSession) : FavoriteDragLayout {
     private val records = mutableStateMapOf<String, TileRecord>()
 
     /** Records made for tiles composed for the first time, until that composition is kept. */
@@ -213,7 +217,7 @@ internal class TileBoard(private val list: MagneticList, private val session: Fa
         val listed = present.mapTo(HashSet()) { it.text }
         val shown = present.map { entry ->
             val record = records[entry.text] ?: made.getOrPut(entry.text) {
-                TileRecord(entry, !started && visible(entry.text), list.departures.swipeFor(entry.text))
+                TileRecord(entry, !started && visible(entry.text))
             }
             ShownTile(entry, record, gone = false)
         }
@@ -349,7 +353,7 @@ internal class TileBoard(private val list: MagneticList, private val session: Fa
                 val tile = tiles[i]
                 val record = tile.record
                 val visible = tileVisible(record.key, tile.gone, session, arrangement, rowsShown)
-                val drawing = record.drawing(visible, session)
+                val drawing = record.drawing(visible)
                 if (drawing == TileDrawing.Hidden) return@forEachIndexed
                 if (!tile.gone) record.lastRect = Rect(at, Size(placeable.width.toFloat(), placeable.height.toFloat()))
                 val y = at.y.roundToInt()

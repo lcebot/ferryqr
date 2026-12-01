@@ -13,11 +13,14 @@ import io.github.lcebot.ferryqr.ui.ProvideFavoriteNaming
 /** The scanner, under every other page of the app. */
 class MainActivity : ComponentActivity() {
 
-    private val vm by lazy { ViewModelProvider(this)[ScanViewModel::class.java] }
+    private lateinit var vm: ScanViewModel
     private val naming by lazy { ViewModelProvider(this)[FavoriteNamingModel::class.java] }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Made before the content, so what the scanner loads off the main thread as it starts, the
+        // settings among it, is under way well before the first composition asks for it.
+        vm = ViewModelProvider(this)[ScanViewModel::class.java]
         WindowCompat.enableEdgeToEdge(window)
         setContent {
             FerryTheme {

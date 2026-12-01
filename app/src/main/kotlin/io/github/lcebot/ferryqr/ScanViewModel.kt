@@ -95,7 +95,7 @@ data class Confirmation(
 class RouteEffect(
     val id: Long,
     val routing: Routing,
-    val source: CardSource,
+    val source: CardSource.Read,
 )
 
 /**
@@ -181,6 +181,9 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         warmUp()
+        // The settings are read from their files as they are first asked for, which the scanner's
+        // first composition does, so the files are loaded here, off the main thread, before it.
+        viewModelScope.launch(Dispatchers.IO) { AppSettings.of(app) }
         viewModelScope.launch {
             for (taken in reports) take(taken)
         }
@@ -324,8 +327,18 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     private var lastRoute = 0L
 
     /**
-     * Codes on their way, each to be tried once by the screen on the main thread. Kept until the
-     * screen takes them, so a code routed while the activity is made again is still tried once.
+     * Whether the scanner is in front, as the screen tells it. Read and written on the main thread
+     * only.
+     */
+    private var inFront = false
+
+    /** The code handed to the screen last, to be tried there unless the scanner leaves the front first. */
+    private var handed: RouteEffect? = null
+
+    /**
+     * Codes on their way, each to be tried once by the screen on the main thread. A code is handed
+     * over only while the scanner is in front, and one the screen has not tried by the time the
+     * scanner leaves the front shows its card instead.
      */
     val routes = _routes.receiveAsFlow()
 
@@ -338,6 +351,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun route(content: ReadContent, origin: Origin) {
         val id = ++lastRoute
+        val scannedAt = System.currentTimeMillis()
         move(Phase.Routing)
         val app = getApplication<Application>()
         // Kept in history at once, so a scan leaving the scanner straight away is kept all the same.
@@ -350,14 +364,43 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
                 val routing = Dispatcher.plan(env, content, origin)
                 // The card shows only once the screen's try has failed, so content that is tried
                 // shows as tried, and the card is built for that already.
-                val source = CardSource.Read(content, origin, tried = routing.launches)
+                val source = CardSource.Read(content, origin, scannedAt, tried = routing.launches)
                 Triple(routing, source, CardFactory.build(env, source, routing))
             }
+            if (id != lastRoute || _phase.value != Phase.Routing) return@launch
             // The holder takes the card at once, though the sheet shows it only once the phase
             // turns, so the sheet has it from its first frame.
-            if (id == lastRoute && _phase.value == Phase.Routing) cards.show(source, built, env)
-            _routes.send(RouteEffect(id, routing, source))
+            cards.show(source, built, env)
+            val effect = RouteEffect(id, routing, source)
+            if (inFront) {
+                handed = effect
+                _routes.send(effect)
+            } else {
+                showUntried(effect)
+            }
         }
+    }
+
+    /**
+     * The scanner came to the front, or left it, as when it is stopped, paused or covered by another
+     * page. A code handed to the screen and not tried yet as it leaves shows its card, so it never
+     * opens an app over whatever the user went to.
+     */
+    fun front(inFront: Boolean) {
+        this.inFront = inFront
+        if (!inFront) handed?.let(::showUntried)
+    }
+
+    /**
+     * Shows the card of [effect] without trying its app, for a code that reached the scanner while
+     * it was not in front, where an app opened unasked would come up over whatever the user went to.
+     * Its card shows once the scanner is back in front, and tells nothing of a try that never was.
+     */
+    private fun showUntried(effect: RouteEffect) {
+        if (!isCurrent(effect)) return
+        val source = effect.source.copy(tried = false)
+        if (effect.source.tried) cards.show(source)
+        move(Phase.Showing(source))
     }
 
     /**
@@ -373,7 +416,17 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
      * Whether [effect] is still the code on its way: a reset, an image picked or another code
      * routed since leaves it behind, and it must neither open an app nor show its card.
      */
-    fun isCurrent(effect: RouteEffect): Boolean = effect.id == lastRoute && _phase.value is Phase.Routing
+    private fun isCurrent(effect: RouteEffect): Boolean = effect.id == lastRoute && _phase.value is Phase.Routing
+
+    /**
+     * The screen takes up [effect] to try it, and may only while it is still the code on its way.
+     * From then on the try is the screen's, so the scanner leaving the front, as it does for the app
+     * the try opens, leaves the card to the try.
+     */
+    fun take(effect: RouteEffect): Boolean {
+        if (handed === effect) handed = null
+        return isCurrent(effect)
+    }
 
     /** No app took the routed code, so its card shows, unless the scanner has moved on from it. */
     fun show(effect: RouteEffect) {

@@ -62,6 +62,7 @@ import io.github.lcebot.ferryqr.R
 import io.github.lcebot.ferryqr.content.WebPayload
 import io.github.lcebot.ferryqr.dispatch.ActiveFerries
 import io.github.lcebot.ferryqr.dispatch.ActiveFerry
+import io.github.lcebot.ferryqr.dispatch.AppOffer
 import io.github.lcebot.ferryqr.dispatch.CardAction
 import io.github.lcebot.ferryqr.dispatch.Cards
 import io.github.lcebot.ferryqr.dispatch.Ferries
@@ -95,18 +96,19 @@ private const val DISABLED_ALPHA = 0.38f
 
 /**
  * The [action] that hands content to an app, as a toolbar or a menu shows it: by the app's icon and
- * [label]. A blocked action is drawn disabled, though a tap on it still says why.
+ * [label]. An app that cannot take the content yet, which [refusal] says why, is drawn disabled, and
+ * a tap on it says why rather than running the action.
  */
-internal class SendApp(val action: CardAction, val label: String) {
-    val looksEnabled: Boolean get() = action.blocked == null
+internal class SendApp(val action: CardAction, val label: String, val refusal: String? = null) {
+    val looksEnabled: Boolean get() = refusal == null
 }
 
 /**
- * An app with the [action] that hands content to it, named and labelled for how the app takes the
- * content. Naming an app the system finds and telling how it takes the content ask the package
- * manager, so the action is made off the main thread together with the app and travels with it from there.
+ * An app with what it can do with content, its [offer], named and labelled for how the app takes
+ * the content. Naming an app the system finds and telling how it takes the content ask the package
+ * manager, so the offer is made off the main thread together with the app and travels with it from there.
  */
-internal data class NamedFerry<out F : Ferry>(val ferry: F, val action: CardAction)
+internal data class NamedFerry<out F : Ferry>(val ferry: F, val offer: AppOffer)
 
 /** Where an app stands in the create page's toolbar. */
 internal enum class AppPlacement {
@@ -136,15 +138,15 @@ internal data class ToolbarSlot(val app: NamedFerry<Ferry>, val placement: AppPl
  * The apps the create page's toolbar offers for the text in [field], placed in a toolbar [room]
  * wide. Typed text has no code for a scanner, and only installed apps are offered, so an app either
  * opens the text or needs the module. One that needs it could only open its scanner on nothing, so
- * its action is blocked: its button looks disabled but still explains why when tapped. Each action
- * hands over the text as it is when tapped, a link as a scanned one is handed.
+ * its button looks disabled but still explains why when tapped. Each action hands over the text as
+ * it is when tapped, a link as a scanned one is handed.
  */
 @Composable
 internal fun rememberToolbarApps(field: TextFieldState, room: Dp): List<ToolbarSlot> {
     val context = LocalContext.current
     val facts = appFacts()
     fun <F : Ferry> named(env: FerryEnv, ferry: F): NamedFerry<F>? =
-        Cards.targetAction(env, ferry, Origin.TYPED) {
+        Cards.targetOffer(env, ferry, Origin.TYPED) {
             val text = field.text.toString()
             ferry.open(it, (ReadContent.transient(text, "").payload as? WebPayload)?.handoff ?: text)
         }?.let { NamedFerry(ferry, it) }
@@ -228,7 +230,7 @@ private fun inlineApps(offered: List<NamedFerry<Ferry>>, room: Dp): Set<Ferry> {
  * appears for the text. [enabled] is false while there is no text to hand over.
  */
 @Composable
-internal fun GeneratorAppGroup(slots: List<ToolbarSlot>, enabled: Boolean, onAction: (CardAction) -> Unit) {
+internal fun GeneratorAppGroup(slots: List<ToolbarSlot>, enabled: Boolean, onSend: (SendApp) -> Unit) {
     val fade = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
     val resize = MaterialTheme.motionScheme.fastSpatialSpec<IntSize>()
     val motion: AnimatedContentTransitionScope<*>.() -> ContentTransform = {
@@ -254,7 +256,7 @@ internal fun GeneratorAppGroup(slots: List<ToolbarSlot>, enabled: Boolean, onAct
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     for (slot in shown) {
-                        if (slot.ferry !is PassiveFerry && !slot.general) key(slot.ferry.pkg) { AppPlace(slot, enabled, onAction, fade, resize) }
+                        if (slot.ferry !is PassiveFerry && !slot.general) key(slot.ferry.pkg) { AppPlace(slot, enabled, onSend, fade, resize) }
                     }
                     AnimatedContent(
                         targetState = shown.firstOrNull { it.ferry is PassiveFerry && it.placement == AppPlacement.INLINE }?.app,
@@ -263,10 +265,10 @@ internal fun GeneratorAppGroup(slots: List<ToolbarSlot>, enabled: Boolean, onAct
                         contentAlignment = Alignment.Center,
                         label = "passive-app",
                     ) { app ->
-                        if (app != null) AppButton(app.sendApp(), enabled, onAction)
+                        if (app != null) AppButton(app.sendApp(), enabled, onSend)
                     }
                     for (slot in shown) {
-                        if (slot.general) key(slot.ferry.pkg) { AppPlace(slot, enabled, onAction, fade, resize) }
+                        if (slot.general) key(slot.ferry.pkg) { AppPlace(slot, enabled, onSend, fade, resize) }
                     }
                     val folded = shown.filter { it.placement == AppPlacement.FOLDED }.sortedBy { it.rank }
                     AnimatedVisibility(
@@ -274,7 +276,7 @@ internal fun GeneratorAppGroup(slots: List<ToolbarSlot>, enabled: Boolean, onAct
                         enter = fadeIn(fade) + expandHorizontally(resize),
                         exit = fadeOut(fade) + shrinkHorizontally(resize),
                     ) {
-                        SendMenu(folded.map { it.app.sendApp() }, enabled = enabled, onAction = onAction)
+                        SendMenu(folded.map { it.app.sendApp() }, enabled = enabled, onSend = onSend)
                     }
                 }
             }
@@ -287,7 +289,7 @@ internal fun GeneratorAppGroup(slots: List<ToolbarSlot>, enabled: Boolean, onAct
 private fun RowScope.AppPlace(
     slot: ToolbarSlot,
     enabled: Boolean,
-    onAction: (CardAction) -> Unit,
+    onSend: (SendApp) -> Unit,
     fade: FiniteAnimationSpec<Float>,
     resize: FiniteAnimationSpec<IntSize>,
 ) {
@@ -296,17 +298,18 @@ private fun RowScope.AppPlace(
         enter = fadeIn(fade) + expandHorizontally(resize),
         exit = fadeOut(fade) + shrinkHorizontally(resize),
     ) {
-        AppButton(slot.app.sendApp(), enabled = enabled, onAction = onAction)
+        AppButton(slot.app.sendApp(), enabled = enabled, onSend = onSend)
     }
 }
 
-/** The app as the toolbar and its menu show it, by its action's label. */
+/** The app as the toolbar and its menu show it, by its action's label, disabled while it waits for the module. */
 @Composable
-private fun NamedFerry<Ferry>.sendApp(): SendApp = SendApp(action, labelOf(action))
+private fun NamedFerry<Ferry>.sendApp(): SendApp =
+    SendApp(offer.action, labelOf(offer.action), (offer as? AppOffer.NeedsModule)?.note)
 
 /** The apps behind one overflow button, for toolbars too narrow to show each of them. */
 @Composable
-internal fun SendMenu(apps: List<SendApp>, enabled: Boolean, onAction: (CardAction) -> Unit) {
+internal fun SendMenu(apps: List<SendApp>, enabled: Boolean, onSend: (SendApp) -> Unit) {
     val haptics = rememberHaptics()
     var open by remember { mutableStateOf(false) }
     Box {
@@ -320,13 +323,13 @@ internal fun SendMenu(apps: List<SendApp>, enabled: Boolean, onAction: (CardActi
             }
         }
         // The menu leaves focus with the text field, so the keyboard stays and the page keeps still.
-        AppMenu(expanded = open, onDismiss = { open = false }, apps = apps, onAction = onAction, focusable = false)
+        AppMenu(expanded = open, onDismiss = { open = false }, apps = apps, onSend = onSend, focusable = false)
     }
 }
 
 /**
  * A menu of [apps], each by its icon and label, at the element it is placed beside, which closes as
- * one is picked and hands its action to [onAction]. A [focusable] menu takes focus, so back closes it;
+ * one is picked and hands it to [onSend]. A [focusable] menu takes focus, so back closes it;
  * one that is not leaves focus where it is, such as with a text field whose keyboard is to stay.
  */
 @Composable
@@ -334,7 +337,7 @@ internal fun AppMenu(
     expanded: Boolean,
     onDismiss: () -> Unit,
     apps: List<SendApp>,
-    onAction: (CardAction) -> Unit,
+    onSend: (SendApp) -> Unit,
     focusable: Boolean,
 ) {
     DropdownMenuPopup(
@@ -348,7 +351,7 @@ internal fun AppMenu(
                 DropdownMenuItem(
                     onClick = {
                         onDismiss()
-                        onAction(app.action)
+                        onSend(app)
                     },
                     text = { Text(app.label) },
                     shape = MenuDefaults.itemShape(index, apps.size).shape,
@@ -363,13 +366,13 @@ internal fun AppMenu(
 }
 
 /**
- * Hands the text to another app through [onAction], shown by that app's own icon, which a disabled
- * or blocked app dims once. A glyph drawn in the content colour is dimmed by the button's colours:
- * the disabled one, or for a blocked app, whose button stays enabled so a tap can say why, a content
- * colour as dim as that. A full-colour glyph takes no colour, so it is dimmed by its alpha instead.
+ * Hands the text to another app through [onSend], shown by that app's own icon, which a disabled
+ * app, or one that waits for the module, dims once. A glyph drawn in the content colour is dimmed
+ * by the button's colours: the disabled one, or for an app that waits for the module, whose button
+ * stays enabled so a tap can say why, a content colour as dim as that. A full-colour glyph takes no colour, so it is dimmed by its alpha instead.
  */
 @Composable
-internal fun AppButton(app: SendApp, enabled: Boolean, onAction: (CardAction) -> Unit) {
+internal fun AppButton(app: SendApp, enabled: Boolean, onSend: (SendApp) -> Unit) {
     val content = LocalContentColor.current
     val color by animateColorAsState(
         if (app.looksEnabled) content else content.copy(alpha = DISABLED_ALPHA),
@@ -384,11 +387,12 @@ internal fun AppButton(app: SendApp, enabled: Boolean, onAction: (CardAction) ->
     val description = app.label
     Labeled(app.label) {
         IconButton(
-            onClick = { onAction(app.action) },
+            onClick = { onSend(app) },
             enabled = enabled,
             shapes = IconButtonDefaults.shapes(),
             // The disabled colour takes the alpha of the tokens whatever the content colour's own,
-            // so a blocked app's glyph is not dimmed again once the button is disabled too.
+            // so the glyph of an app that waits for the module is not dimmed again once the button
+            // is disabled too.
             colors = IconButtonDefaults.iconButtonColors(contentColor = color),
             modifier = Modifier.semantics { contentDescription = description },
         ) {

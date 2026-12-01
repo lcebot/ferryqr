@@ -5,8 +5,6 @@ package io.github.lcebot.ferryqr.ui
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -31,7 +29,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
@@ -310,33 +307,10 @@ private fun CodeTile(code: SheetCode, selected: Boolean, onClick: () -> Unit) {
     val content = code.code.content
     val kind = content?.kind ?: MINI_PROGRAM_KIND
     val description = codeDescription(content)
-    val effects = MaterialTheme.motionScheme.fastEffectsSpec<Color>()
-    val container by animateColorAsState(
-        if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-        effects,
-        label = "tile-container",
-    )
-    val contentColor by animateColorAsState(
-        if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
-        effects,
-        label = "tile-content",
-    )
-    // The border is always drawn and fades with the fill and the content on the same spec, so the
-    // parts of the tile change together. It fades through the primary colour made clear, so no other
-    // hue shows on the way.
-    val primary = MaterialTheme.colorScheme.primary
-    val borderColor by animateColorAsState(
-        if (selected) primary else primary.copy(alpha = 0f),
-        effects,
-        label = "tile-border",
-    )
-    Surface(
+    SelectableTile(
         selected = selected,
         onClick = onClick,
         shape = MaterialTheme.shapes.largeIncreased,
-        color = container,
-        contentColor = contentColor,
-        border = BorderStroke(2.dp, borderColor),
         modifier = Modifier.width(TILE_WIDTH),
     ) {
         Column(

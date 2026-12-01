@@ -300,7 +300,7 @@ private fun ConfirmedCode(
 }
 
 /** What was composed last, held outside the snapshot system, since keeping it is no reason to compose again. */
-private class Last<T>(var value: T)
+internal class Last<T>(var value: T)
 
 /**
  * Places what the overlay draws on a view of [size] from the pixels of the upright frame a code was

@@ -141,10 +141,17 @@ fun ScanScreen(vm: ScanViewModel, onOpenHistory: () -> Unit, onOpenGenerator: ()
     // change while the scanner is out of sight, so both are asked again each time it appears.
     RefreshAppFactsOnResume()
     // A code goes to its app from here, the only place with an activity to start it; each is tried
-    // once, and only while the user has not moved on from it.
+    // once, and only while the user has not moved on from it. The scanner hands codes over only
+    // while it is in front, which it learns here.
+    LifecycleResumeEffect(vm) {
+        vm.front(true)
+        // A recreation pauses the scanner without the user leaving it, so a code on its way is still
+        // tried by the screen made again.
+        onPauseOrDispose { if (!activity.isChangingConfigurations) vm.front(false) }
+    }
     LaunchedEffect(vm) {
         vm.routes.collect { effect ->
-            if (!vm.isCurrent(effect)) return@collect
+            if (!vm.take(effect)) return@collect
             if (Dispatcher.autoLaunch(activity, effect.routing)) activity.finish() else vm.show(effect)
         }
     }

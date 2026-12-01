@@ -9,14 +9,15 @@ import kotlin.coroutines.cancellation.CancellationException
 sealed interface CardSource {
     /**
      * [content] that was read, from [origin]; [scannedAt] dates what the content itself leaves
-     * undated. [tried] content was handed to [Dispatcher.autoLaunch] by the scanner before its card
-     * showed, and no app took it, which the card says for content only apps take; content shown
-     * again, as from history or an image shared to FerryQR, was never tried.
+     * undated, the time of the scan or of the history entry, which the caller gives so that two
+     * sources for the same scan are equal. [tried] content was handed to [Dispatcher.autoLaunch] by
+     * the scanner before its card showed, and no app took it, which the card says for content only
+     * apps take; content shown again, as from history or an image shared to FerryQR, was never tried.
      */
     data class Read(
         val content: ReadContent,
         val origin: Origin,
-        val scannedAt: Long = System.currentTimeMillis(),
+        val scannedAt: Long,
         val tried: Boolean = false,
     ) : CardSource
 

@@ -26,13 +26,11 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.zIndex
 import io.github.lcebot.ferryqr.R
 import io.github.lcebot.ferryqr.dispatch.ContentNames
 import io.github.lcebot.ferryqr.history.HistoryEntry
@@ -40,86 +38,79 @@ import java.util.Date
 import kotlin.math.roundToInt
 
 /**
- * One entry: a tap opens it, a long press opens its menu, a swipe toward the start deletes it, and a
- * swipe toward the end makes it a favorite or stops it being one. A favorite swipe slides the row
- * back once done. The swipe works as a notification's does: the row follows the finger at half its
- * pace, pulling the rows around it, until it comes loose at [DETACH_AT] and follows the finger
- * itself. A row swiped away and deleted leaves its swipe with [list] while undoing can bring it
- * back, and brought back, it flies back into its place from where it went in its turn, as a tile
- * does, with [swipe], which the list takes up for it so its placement can read how it shows. A
- * favorite row is picked up through [grip] while [reordering], the same row showing its handle
- * meanwhile, so entering and leaving the mode moves only what the handle changes; while reordering
- * it neither opens nor swipes nor opens its menu, and a long press anywhere on it or a drag on its
- * handle picks it up, as in Android's own reorderable lists. Its tap, long press, swipe and pick-up
- * all belong to its touch among the operations of [list], which refuse each of them as they refuse
- * a tile's. While [lifted], it takes the dragged look of the expressive
- * list's reorder tokens. A row that becomes a favorite or stops being one changes its look the same
- * way, its time and avatar following it.
+ * A row of the history list, at [index] of the [count] rows of [group], a day's or
+ * [FAVORITES_GROUP], as it was composed there. The rows of a group lean and round with a pull in it,
+ * as [rowRelation] relates them, and round their corners in pairs along their top and bottom edges,
+ * so each follows only the corners at its start; a row takes the large corners along the group's
+ * outline. A favorite row takes no swipe while [reordering]. A row swiped away to be deleted leaves
+ * the list's items, and the list fades it out at its last place as the rows around it close the gap,
+ * the only fade it takes; a row made a favorite or taken out of them slides back into its place, and
+ * keeps its key or takes a new one as [HistoryItems] moves it.
+ */
+internal class ListContainer(
+    key: String,
+    override val group: Any,
+    override val index: Int,
+    count: Int,
+    reordering: Boolean,
+) : EntryContainer {
+    private val place = Triple<Any, Any, Int>(key, group, index)
+    override val nearestShare: Float get() = leanShare(1)
+    override val rounds: Int get() = Corners.START
+    override val corners = SegmentCorners(top = index == 0, bottom = index == count - 1)
+    override val takesSwipes = !reordering
+    override val listed: Boolean get() = true
+
+    override fun relation(pull: Pull): Relation? = rowRelation(pull, place)
+
+    override fun takesAway(action: SwipeAction): Boolean = action == SwipeAction.Delete
+
+    override suspend fun onTakenAway(handle: EntryHandle) = handle.awaitLeft()
+}
+
+/**
+ * One entry, drawn as [handle] gives it: a tap opens it, a long press opens its menu, a swipe toward
+ * the start deletes it, and a swipe toward the end makes it a favorite or stops it being one. A
+ * favorite swipe slides the row back once done. The swipe works as a notification's does: the row
+ * follows the finger at half its pace, pulling the rows around it, until it comes loose at
+ * [DETACH_AT] and follows the finger itself. A row swiped away and deleted leaves its swipe with the
+ * list while undoing can bring it back, and brought back, it flies back into its place from where it
+ * went in its turn, as a tile does. A favorite row is picked up through the handle's grip while
+ * [reordering], the same row showing its handle meanwhile, so entering and leaving the mode moves
+ * only what the handle changes; while reordering it neither opens nor swipes nor opens its menu, and
+ * a long press anywhere on it or a drag on its handle picks it up, as in Android's own reorderable
+ * lists. Its tap, long press, swipe and pick-up all belong to its touch among the page's operations,
+ * which refuse each of them as they refuse a tile's. While in hand, it takes the dragged look of the
+ * expressive list's reorder tokens. A row that becomes a favorite or stops being one changes its look
+ * the same way, its time and avatar following it. [listed] gives the names the history lists show
+ * the entry by.
  */
 @Composable
 internal fun EntryRow(
-    entry: HistoryEntry,
+    handle: EntryHandle,
     listed: ContentNames?,
-    group: Any,
-    index: Int,
-    count: Int,
-    list: MagneticList,
-    actions: EntryActions,
-    session: FavoriteDragSession,
-    swipe: EntrySwipe,
     modifier: Modifier = Modifier,
     reordering: Boolean = false,
-    lifted: Boolean = false,
-    grip: FavoriteGrip? = null,
 ) {
-    val held = grip?.takeIf { reordering }
-    val menu = remember { EntryMenuState() }
-    val touch = rememberPageTouch(list.operations)
-    val density = LocalDensity.current
-    val magnet = rememberRowMagnet(list, entry.text, group, index, with(density) { DETACH_AT.toPx() })
-    rememberEntrySwipe(
-        entry = entry,
-        group = group,
-        index = index,
-        list = list,
-        magnet = magnet,
-        onDelete = actions.onDelete,
-        onFavorite = actions.onFavorite,
-        swipe = swipe,
-        // The list fades out a row that has left its items at its last place as the rows around it
-        // close the gap, so that fade is the one a row swiped away takes.
-        containerFades = true,
-    )
-    // What a swipe shows behind the row takes the row's own shape, rounding with it as it is pulled
-    // and comes loose, so it matches the corners of the neighbours that round toward it.
-    val shape = rememberSegmentShape(SegmentCorners(top = index == 0, bottom = index == count - 1), magnet)
-    SwipeableEntry(
-        entry = entry,
-        swipe = swipe,
-        magnet = magnet,
-        shape = shape,
-        menu = menu,
-        actions = actions,
-        touch = touch,
-        // Drawn above the rows around it while lifted, as a tile is above the tiles, so its raised
-        // shadow falls over the row after it rather than under it until the shadow has settled.
-        modifier = modifier.zIndex(if (entryLifted(swipe, session, entry.text)) 1f else 0f),
-        // A favorite gliding into its place is the drag session's until it lands, as a tile is.
-        swipeEnabled = !reordering && !session.isMoving(entry.text),
-        gestures = Modifier.favoriteHold(held),
-    ) {
+    val entry = handle.entry
+    val actions = handle.actions
+    val held = handle.grip
+    val touch = handle.touch
+    // Drawn above the rows around it while lifted, as a tile is above the tiles, so its raised
+    // shadow falls over the row after it rather than under it until the shadow has settled.
+    SwipeableEntry(handle, modifier.entryLayer(handle)) {
         EntryItem(
             entry,
             listed,
-            shape,
+            handle.shape,
             onClick = touch.unlessBusy { if (!reordering) actions.onOpen(entry) },
             onLongClick = when {
-                !reordering -> touch.unlessBusy { menu.expanded = true }
+                !reordering -> touch.unlessBusy { handle.menu.expanded = true }
                 held != null -> touch.unlessBusy { held.pickUp(touch, pressed = true) }
                 else -> null
             },
-            interactionSource = rememberLiftedInteraction(lifted),
-            raised = swipe.raised,
+            interactionSource = handle.interactions,
+            raised = handle.swipe.raised,
             reordering = reordering,
             grip = held,
             touch = touch,

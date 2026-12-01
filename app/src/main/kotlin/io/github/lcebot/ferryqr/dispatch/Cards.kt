@@ -86,8 +86,7 @@ object Cards {
 
     /**
      * The card this body makes of content [raw] of [kind], read in [format], led by [headline] unless
-     * the body leads with a headline of its own. Every card is put together here, and leaves out the
-     * actions that are blocked, as those of an app waiting for the module, since a note says why.
+     * the body leads with a headline of its own. Every card is put together here.
      */
     private fun CardBody.toCard(raw: String, kind: Kind, headline: String, format: String = ""): ResultCard = ResultCard(
         raw = raw,
@@ -96,7 +95,7 @@ object Cards {
         headline = this.headline ?: headline,
         body = body,
         notes = notes,
-        actions = actions.filter { it.blocked == null },
+        actions = actions,
         image = image,
         format = format,
         sections = sections,
@@ -151,13 +150,14 @@ object Cards {
     }
 
     /**
-     * The action that hands content to [target], which [open] does, named for how the app takes it.
+     * What [target] can do with content, which [open] hands to it, named for how the app takes it.
      * An app that opens the content does so wherever it came from. An app waiting for the module only
      * opens its scanner, which can still see a code in front of the camera, or pick an image from its
-     * album if it has one; otherwise its action is blocked, saying the app needs the module. An app
-     * that is not installed has no action.
+     * album if it has one; otherwise it can do nothing until the module is there. An app that is not
+     * installed is offered nothing.
      */
-    internal fun targetAction(env: FerryEnv, target: Ferry, origin: Origin, open: (Activity) -> Boolean): CardAction? {
+    internal fun targetOffer(env: FerryEnv, target: Ferry, origin: Origin, open: (Activity) -> Boolean): AppOffer? {
+        val context = env.context
         val reach = target.reach(env, origin)
         val label = when (reach) {
             Reach.Opens, Reach.NeedsModule -> R.string.open_in_app
@@ -165,13 +165,21 @@ object Cards {
             Reach.Album -> R.string.open_app_scanner
             Reach.NotInstalled -> return null
         }
-        val blocked = if (reach == Reach.NeedsModule) targetNote(env, target, origin) else null
-        return CardAction(label, R.drawable.ic_open_in_new, target.pkg, target.label(env.context), blocked = blocked) {
+        val action = CardAction(label, R.drawable.ic_open_in_new, target.pkg, target.label(context)) {
             if (open(it)) ActionResult.Handoff else ActionResult.Unavailable
         }
+        return if (reach == Reach.NeedsModule) AppOffer.NeedsModule(action, moduleNote(context, target)) else AppOffer.Ready(action)
     }
 
-    /** The actions that hand [text] to each of [ferries], in their order, blocked ones among them. */
+    /**
+     * The action that hands content to [target], as [targetOffer] makes it, for a card. An app waiting
+     * for the module has none, since a card only offers what can run; where the app is the one the
+     * content belongs to, the card's note says what it needs.
+     */
+    private fun targetAction(env: FerryEnv, target: Ferry, origin: Origin, open: (Activity) -> Boolean): CardAction? =
+        (targetOffer(env, target, origin, open) as? AppOffer.Ready)?.action
+
+    /** The actions that hand [text] to each of [ferries] that can take it, in their order. */
     internal fun ferryActions(env: FerryEnv, ferries: List<Ferry>, origin: Origin, text: String): List<CardAction> =
         ferries.mapNotNull { ferry -> targetAction(env, ferry, origin) { ferry.open(it, text) } }
 
@@ -190,10 +198,14 @@ object Cards {
         val context = env.context
         return when (target.reach(env, origin)) {
             Reach.Album -> context.getString(R.string.pick_from_album_in_app, target.label(context))
-            Reach.NeedsModule -> context.getString(R.string.needs_module_in_app, target.label(context))
+            Reach.NeedsModule -> moduleNote(context, target)
             Reach.Opens, Reach.Scanner, Reach.NotInstalled -> null
         }
     }
+
+    /** That [target] needs the module before it can take the content. */
+    private fun moduleNote(context: Context, target: Ferry): String =
+        context.getString(R.string.needs_module_in_app, target.label(context))
 
     /**
      * The action that hands content to one of [apps], those that take it for one purpose, as

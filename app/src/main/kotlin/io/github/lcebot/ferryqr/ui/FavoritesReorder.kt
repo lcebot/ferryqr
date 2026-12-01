@@ -211,11 +211,11 @@ internal fun ReorderAutoScroll(listState: LazyListState, session: FavoriteDragSe
  * The favorites moved as rows of the list whose rows [items] keys, while [session] has the list's
  * mode on. The row in hand is drawn apart from its place by as far as the finger took it, and passes
  * a neighbour once its middle crosses the neighbour's. It sets its dragged look down as the finger
- * lifts and stays above its neighbours, as [entryLifted] raises it, only until it lands, so letting
- * go answers at once. Its slot, where it will land, shows the [zone] the tiles show for a tile in
- * hand, once the row has moved, and the zone fades as the row settles into it. Each favorite row
- * takes its drawing from [rowModifier], and what picks it up from [rememberFavoriteGrip] with this
- * as its layout, as a tile does with the tiles'.
+ * lifts and stays above its neighbours, as [EntryHandle.lifted] raises it, only until it lands, so
+ * letting go answers at once. Its slot, where it will land, shows the [zone] the tiles show for a
+ * tile in hand, once the row has moved, and the zone fades as the row settles into it. Each favorite
+ * row takes its drawing from [rowModifier], and what picks it up from [rememberFavoriteGrip] with
+ * this as its layout, as a tile does with the tiles'.
  */
 @Stable
 internal class ListDragLayout(

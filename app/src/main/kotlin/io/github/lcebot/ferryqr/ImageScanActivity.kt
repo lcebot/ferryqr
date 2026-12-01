@@ -119,8 +119,8 @@ class ImageScanViewModel(app: Application) : AndroidViewModel(app) {
      */
     private var recorded: ReadContent? = null
 
-    /** The read image and the index of the code its sheet shows, null for its mini program code. */
-    private var shown: Pair<ImageScan.Read, Int?>? = null
+    /** When the image was read, which dates its codes as the time of a scan dates a code read by the camera. */
+    private var scannedAt = 0L
 
     /** Null while the image is still being read. */
     private val _result = MutableStateFlow<ImageScan?>(null)
@@ -146,6 +146,7 @@ class ImageScanViewModel(app: Application) : AndroidViewModel(app) {
         loaded = true
         viewModelScope.launch {
             val scan = stills.read(uri)
+            scannedAt = System.currentTimeMillis()
             // Cutting the thumbnails and crops from the image takes a moment, so it stays off the main thread.
             val read = withContext(Dispatchers.Default) { ImageScan.of(scan) }
             _result.value = read
@@ -156,14 +157,12 @@ class ImageScanViewModel(app: Application) : AndroidViewModel(app) {
     /**
      * Shows the card of the code at [index] among those [scan] read, or with no index, the card of
      * the mini program code located when nothing was read. Showing the same code again, as a
-     * recreated activity does, neither builds its card again nor records it. Switching to another
-     * code records that one, as opening it would, and keeps the card shown until the next is built,
-     * so the sheet never empties. A mini program code that could not be read has no content to
-     * route; WeChat gets its picture.
+     * recreated activity does, neither builds its card again, since its source is equal to the one
+     * shown, nor records it. Switching to another code records that one, as opening it would, and
+     * keeps the card shown until the next is built, so the sheet never empties. A mini program code
+     * that could not be read has no content to route; WeChat gets its picture.
      */
     fun show(scan: ImageScan.Read, index: Int?) {
-        if (shown?.let { (read, at) -> read === scan && at == index } == true) return
-        shown = scan to index
         val source = if (index != null) {
             val code = scan.codes[index]
             val content = code.code.content
@@ -171,7 +170,7 @@ class ImageScanViewModel(app: Application) : AndroidViewModel(app) {
                 recorded = content
                 if (content != null) history.record(content)
             }
-            content?.let { CardSource.Read(it, Origin.IMAGE) } ?: code.crop?.let { CardSource.LocatedMini(it, Origin.IMAGE) }
+            content?.let { CardSource.Read(it, Origin.IMAGE, scannedAt) } ?: code.crop?.let { CardSource.LocatedMini(it, Origin.IMAGE) }
         } else {
             scan.miniCrop?.let { CardSource.LocatedMini(it, Origin.IMAGE) }
         }

@@ -1,6 +1,5 @@
 package io.github.lcebot.ferryqr.ui
 
-import android.content.Context
 import android.icu.text.Collator
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
@@ -40,7 +39,6 @@ import io.github.lcebot.ferryqr.dispatch.ActiveFerries
 import io.github.lcebot.ferryqr.dispatch.ActiveFerry
 import io.github.lcebot.ferryqr.dispatch.DefaultApp
 import io.github.lcebot.ferryqr.dispatch.DefaultApps
-import io.github.lcebot.ferryqr.dispatch.FerryEnv
 import io.github.lcebot.ferryqr.dispatch.Handling
 import io.github.lcebot.ferryqr.dispatch.InstalledApps
 import io.github.lcebot.ferryqr.dispatch.Route
@@ -99,11 +97,9 @@ fun FerrySettingsScreen(onBack: () -> Unit) {
     // Read again each time the page comes back, since an app may also have been made the default in
     // the system's settings meanwhile. Until the first answer of this process arrives, each row's
     // status is blank and fades in; after that, the last answer stays until the next.
-    var facts by remember { mutableStateOf(lastFacts) }
+    var facts by remember { mutableStateOf(InstalledApps.lastSystemFacts) }
     RefreshAppFactsOnResume {
-        val read = withContext(Dispatchers.IO) { readFacts(context) }
-        lastFacts = read
-        facts = read
+        facts = withContext(Dispatchers.IO) { InstalledApps.readSystemFacts(context) }
     }
 
     TabbedSettingsPage(
@@ -312,39 +308,4 @@ private fun DefaultAppItem(app: DefaultApp, handling: Handling?, labels: Map<Str
 @Composable
 private fun FeatureIcon(@DrawableRes icon: Int) {
     Icon(painterResource(icon), contentDescription = null, modifier = Modifier.size(24.dp))
-}
-
-/**
- * What the page shows that only the package manager and the system's services can say: which of
- * the listed apps are installed, which features this device has, where each kind of content goes,
- * and what the apps it goes to are called.
- */
-private class SystemFacts(
-    private val installedPackages: Set<String>,
-    val supported: Set<SystemFeature>,
-    val handling: Map<DefaultApp, Handling>,
-    val labels: Map<String, String>,
-) {
-    fun installed(pkg: String) = pkg in installedPackages
-}
-
-/**
- * The last [SystemFacts] read in this process. A page opened again, or rebuilt for a new
- * configuration, starts from it rather than from blank statuses, and corrects it once its own read
- * is in. Only the main thread reads or writes it.
- */
-private var lastFacts: SystemFacts? = null
-
-/** Asks everything the page shows in one pass, which belongs off the main thread as each question is a binder call. */
-private fun readFacts(context: Context): SystemFacts {
-    val env = FerryEnv(context)
-    val handling = DefaultApps.all.associateWith { it.handling(env) }
-    return SystemFacts(
-        installedPackages = ActiveFerries.all.filter { it.installed(env) }.mapTo(HashSet()) { it.pkg },
-        supported = SystemFeatures.all.filterTo(HashSet()) { it.supported(env) },
-        handling = handling,
-        labels = handling.values.filterIsInstance<Handling.App>()
-            .mapNotNull { app -> InstalledApps.label(context, app.pkg)?.let { app.pkg to it } }
-            .toMap(),
-    )
 }
