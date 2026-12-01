@@ -233,17 +233,9 @@ private fun TileSlot(
         },
         // A favorite gliding into its place is the drag session's until it lands.
         swipeEnabled = visible && !session.isMoving(tile),
-        // Only a tile in view is picked up; lifted, it opens its menu, which dragging it closes.
-        gestures = Modifier.favoritePickUp(
-            grip.takeIf { visible },
-            touch,
-            afterLongPress = true,
-            onLifted = {
-                onLift()
-                menu.expanded = true
-            },
-            onDragged = { menu.expanded = false },
-        ),
+        // Only a tile in view is picked up, since only one in view has a finger followed on it; its
+        // menu, which it opens as it is lifted, closes as it is dragged.
+        gestures = Modifier.favoriteHold(grip.takeIf { visible }, onDragged = { menu.expanded = false }),
         menuShown = !gone,
     ) {
         FavoriteTile(
@@ -252,11 +244,16 @@ private fun TileSlot(
             shape = shape,
             lifted = session.isHeld(tile),
             raised = swipe.raised,
-            // While a tile is in hand, a tap opens nothing, neither a second finger's nor the lifting
-            // of the finger that picked this one up without moving it, which the tile sees before
-            // its pick-up sets it down and so while the favorite in hand is still in progress.
+            // While another tile is in hand, a tap opens nothing.
             onClick = touch.unlessBusy { if (visible) actions.onOpen(entry) },
-            // Without a finger to drag with, the order changes a tile at a time.
+            onLongClick = touch.unlessBusy {
+                if (grip.pickUp(touch, pressed = true)) {
+                    onLift()
+                    menu.expanded = true
+                }
+            },
+            // Without a finger to drag with, the order changes a tile at a time, and a long press
+            // opens the menu alone, as there is no finger to carry the tile.
             modifier = Modifier.semantics {
                 onLongClick(moreLabel) {
                     menu.expanded = true
@@ -277,7 +274,7 @@ private val ALL_INNER = SegmentCorners(topStart = false, topEnd = false, bottomS
  * One favorite as a tile: its icon, and its name over its kind, as [names] give them, in
  * the list item's own padding, colours, press shape and dragged look, with the avatar and title a
  * history row has. While [raised], held by a finger or flying off, it takes the raised elevation a
- * swiped row takes too.
+ * swiped row takes too. Its long press, [onLongClick], is the list item's own, as a row's is.
  */
 @Composable
 private fun FavoriteTile(
@@ -286,10 +283,12 @@ private fun FavoriteTile(
     lifted: Boolean,
     raised: Boolean,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     ListItem(
         onClick = onClick,
+        onLongClick = onLongClick,
         modifier = modifier,
         interactionSource = rememberLiftedInteraction(lifted),
         verticalAlignment = Alignment.CenterVertically,

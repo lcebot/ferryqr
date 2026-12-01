@@ -10,8 +10,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -30,12 +28,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -49,12 +45,9 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.onLongClick
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
@@ -67,9 +60,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.lcebot.ferryqr.LongCodeEnlarge
 import io.github.lcebot.ferryqr.R
 import io.github.lcebot.ferryqr.generate.CodeType
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.filterIsInstance
 
 /** The code's height while small; a wide linear code grows sideways from it. */
 private val CODE_HEIGHT = 160.dp
@@ -248,7 +238,8 @@ internal fun CodeImage(
  * under [MIN_CODE_SIDE], as on the create page with the keyboard up, a button takes their place, and
  * the two fade into each other while the slot springs to the new size. A tap on the code runs
  * [onTap], or opens the code over the whole window without one; a tap on the button always opens
- * it, growing out of the button. A long press on either runs [onChangeFormat], when given. Without a
+ * it, growing out of the button. A long press on the code runs [onChangeFormat], when given, and the
+ * button takes none, since opening the code is all it does. Without a
  * [code], as before the create page has made one, nothing takes a tap, and with too little room the
  * slot shows nothing until there is a code to open. A [long] code, a barcode or a PDF417, is shown
  * level over the whole window. The taps on the code clip their ripple to [shape] and are announced
@@ -313,8 +304,6 @@ internal fun CodeSlot(
                         haptics.tap()
                         open(buttonPlace)
                     },
-                    onLongPress = onChangeFormat,
-                    longPressLabel = longPressLabel,
                     modifier = Modifier.onGloballyPositioned { buttonPlace.coordinates = it },
                 )
             }
@@ -324,59 +313,10 @@ internal fun CodeSlot(
     if (overlay && code != null) CodeOverlay(code, brighten, source, onDismiss = { overlay = false }, long = long)
 }
 
-/** Whether a press on the full-screen button was held into a long press, so its release opens nothing. */
-private class HeldPress {
-    var held = false
-}
-
-/**
- * The tonal button that stands in for a code with too little room, opening it over the whole window
- * on [onTap]. A press held as long as the system's long press runs [onLongPress], felt as the system
- * feels one, as on the code itself. A button has no long press of its own, so the long press is
- * followed from the button's presses and announced with [longPressLabel], as on the code.
- */
+/** The tonal button that stands in for a code with too little room, opening it over the whole window on [onTap]. */
 @Composable
-private fun FullScreenButton(
-    onTap: () -> Unit,
-    onLongPress: (() -> Unit)?,
-    longPressLabel: String,
-    modifier: Modifier = Modifier,
-) {
-    val haptics = rememberHaptics()
-    val timeout = LocalViewConfiguration.current.longPressTimeoutMillis
-    val interactions = remember { MutableInteractionSource() }
-    val press = remember { HeldPress() }
-    val longPress by rememberUpdatedState(onLongPress)
-    LaunchedEffect(interactions, timeout) {
-        // A release or a cancel before the timeout ends the wait, since each press interaction
-        // replaces the one before it; hover and focus leave a held press running.
-        interactions.interactions.filterIsInstance<PressInteraction>().collectLatest { interaction ->
-            if (interaction !is PressInteraction.Press) return@collectLatest
-            press.held = false
-            val run = longPress ?: return@collectLatest
-            delay(timeout)
-            press.held = true
-            haptics.longPress()
-            run()
-        }
-    }
-    FilledTonalButton(
-        onClick = { if (press.held) press.held = false else onTap() },
-        shapes = ButtonDefaults.shapes(),
-        // The button's own words name its tap; only the long press, which the button does not know
-        // of, needs an action of its own.
-        modifier = if (onLongPress == null) {
-            modifier
-        } else {
-            modifier.semantics {
-                onLongClick(label = longPressLabel) {
-                    onLongPress()
-                    true
-                }
-            }
-        },
-        interactionSource = interactions,
-    ) {
+private fun FullScreenButton(onTap: () -> Unit, modifier: Modifier = Modifier) {
+    FilledTonalButton(onClick = onTap, shapes = ButtonDefaults.shapes(), modifier = modifier) {
         Icon(painterResource(R.drawable.ic_open_in_full), contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
         Spacer(Modifier.width(ButtonDefaults.IconSpacing))
         Text(stringResource(R.string.code_view_full_screen))

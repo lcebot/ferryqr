@@ -106,14 +106,18 @@ internal fun EntryRow(
         modifier = modifier.zIndex(if (entryLifted(swipe, session, entry.text)) 1f else 0f),
         // A favorite gliding into its place is the drag session's until it lands, as a tile is.
         swipeEnabled = !reordering && !session.isMoving(entry.text),
-        gestures = Modifier.favoritePickUp(held, touch, afterLongPress = true),
+        gestures = Modifier.favoriteHold(held),
     ) {
         EntryItem(
             entry,
             listed,
             shape,
             onClick = touch.unlessBusy { if (!reordering) actions.onOpen(entry) },
-            onLongClick = if (reordering) null else touch.unlessBusy { menu.expanded = true },
+            onLongClick = when {
+                !reordering -> touch.unlessBusy { menu.expanded = true }
+                held != null -> touch.unlessBusy { held.pickUp(touch, pressed = true) }
+                else -> null
+            },
             interactionSource = rememberLiftedInteraction(lifted),
             raised = swipe.raised,
             reordering = reordering,
@@ -168,7 +172,7 @@ private fun EntryItem(
         ListItem(
             onClick = onClick,
             onLongClick = onLongClick,
-            onLongClickLabel = if (onLongClick != null) stringResource(R.string.entry_more) else null,
+            onLongClickLabel = if (reordering) null else stringResource(R.string.entry_more),
             interactionSource = interactionSource,
             // Deliberately centred, as the settings rows are, against the list's rule that top-aligns
             // the icon, time and handle of a row three lines tall, which a title on two lines makes it.
@@ -252,7 +256,7 @@ private fun DragHandle(grip: FavoriteGrip?, touch: PageTouch, part: SlotPart) {
                 val margin = (touch - glyph) / 2
                 layout(glyph, glyph) { placeable.placeRelative(-margin, -margin) }
             }
-            .favoritePickUp(grip, touch, afterLongPress = false),
+            .favoriteHandle(grip, touch),
         contentAlignment = Alignment.Center,
     ) {
         Icon(

@@ -109,8 +109,18 @@ internal class Operations {
  */
 @Stable
 internal class PageTouch(private val operations: Operations) {
+    /**
+     * Whether the touch has turned into something other than a press since its first finger went
+     * down. Its fingers lifting then end that swipe or drag rather than tap: the touch ends as the
+     * last finger lifts, before the tap would land, so the rules alone would let the tap through.
+     */
+    private var turned = false
+
     /** The touch turns into [operation], as its entry's swipe starts or its favorite is picked up. */
-    fun turn(operation: Operation) = operations.turn(this, operation)
+    fun turn(operation: Operation) {
+        turned = true
+        operations.turn(this, operation)
+    }
 
     /** Whether the touch may swipe its entry, as [Operations.maySwipe] tells. */
     val maySwipe: Boolean get() = operations.maySwipe(this)
@@ -120,13 +130,17 @@ internal class PageTouch(private val operations: Operations) {
 
     /**
      * [action] for a tap or a long press, an entry's or a section control's, done only while the
-     * touch [may act][mayAct]. Read as the tap lands rather than as it begins, so a press that came
-     * first is refused too once something else has started. The press still ripples and vibrates as
-     * any does; only what it would do is left undone.
+     * touch [may act][mayAct] and has stayed a press. Read as the tap lands rather than as it begins,
+     * so a press that came first is refused too once something else has started, and a long press
+     * that picked a favorite up is let go without opening it. The press still ripples and vibrates
+     * as any does; only what it would do is left undone.
      */
-    fun unlessBusy(action: () -> Unit): () -> Unit = { if (mayAct()) action() }
+    fun unlessBusy(action: () -> Unit): () -> Unit = { if (!turned && mayAct()) action() }
 
-    fun down() = operations.begin(this, Operation.Press)
+    fun down() {
+        turned = false
+        operations.begin(this, Operation.Press)
+    }
 
     fun up() = operations.end(this)
 }

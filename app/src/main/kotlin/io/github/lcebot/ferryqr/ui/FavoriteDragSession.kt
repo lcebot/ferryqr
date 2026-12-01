@@ -3,8 +3,9 @@ package io.github.lcebot.ferryqr.ui
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.VectorConverter
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
@@ -21,8 +22,8 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChangeIgnoreConsumed
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import kotlinx.coroutines.CoroutineScope
@@ -372,8 +373,8 @@ internal class FavoriteDragSession(
 }
 
 /**
- * What picks up the favorite [key] of [session], as a row or a tile, in [layout], and sets it down
- * gliding on the spec [settleSpec] gives then. Each favorite keeps one for as long as its row or
+ * What picks up the favorite [key] of [session], as a row or a tile, in [layout], moves it with the
+ * finger that holds it, and sets it down gliding on the spec [settleSpec] gives then. Each favorite keeps one for as long as its row or
  * tile is composed, as [rememberFavoriteGrip] keeps it, so one whose pick-up has not changed is
  * given the same one and is not composed again. A favorite [alongList] moves only down the list, as
  * a row, which passes its neighbours by its middle, so neither the finger's sideways travel nor
@@ -388,24 +389,63 @@ internal class FavoriteGrip(
     private val settleSpec: () -> FiniteAnimationSpec<Rect>,
 ) {
     /**
-     * Picks the favorite up by [touch], held [grab] from the top-left of where it is drawn, turning
-     * the touch into a drag, or says it is refused, as [FavoriteDragSession.canPickUp] tells for the
-     * touch and [FavoriteDragSession.pickUp] tells.
+     * Where a finger is on the favorite's row or tile, from the top-left of where it is drawn, while
+     * [favoriteHold] follows one there, or null while none is down.
      */
-    fun pickUp(touch: PageTouch, grab: Offset): Boolean {
-        val picked = session.canPickUp(touch) && session.pickUp(key, layout, if (alongList) Offset.Zero else grab)
-        if (picked) touch.turn(Operation.Drag)
-        return picked
+    private var finger: Offset? = null
+
+    /**
+     * Whether the favorite in hand was picked up by a long press rather than by a drag on its row's
+     * handle. The finger of a long press rests where it pressed, so the favorite counts as dragged
+     * once it moves past the touch slop; a drag on the handle has waited the slop out already.
+     */
+    private var pressed = false
+
+    /** Whether this grip picked the favorite up and has not set it down yet. */
+    var holding = false
+        private set
+
+    /**
+     * Picks the favorite up by [touch], [pressed] by a long press or else dragged by its handle, held
+     * where the finger on its row or tile is, turning the touch into a drag, or says it is refused, as
+     * [FavoriteDragSession.canPickUp] tells for the touch and [FavoriteDragSession.pickUp] tells. It
+     * is refused too while the grip still holds it, as after the list's mode ended under the finger,
+     * and with no finger down on the row or tile, as for a long press a screen reader gives, since
+     * only a finger lifting sets it down again.
+     */
+    fun pickUp(touch: PageTouch, pressed: Boolean): Boolean {
+        val at = finger ?: return false
+        if (holding || !session.canPickUp(touch)) return false
+        if (!session.pickUp(key, layout, if (alongList) Offset.Zero else at)) return false
+        touch.turn(Operation.Drag)
+        holding = true
+        this.pressed = pressed
+        return true
     }
 
-    /** Moves the favorite in hand by [amount], dragged once past [slop]; true for the step that starts dragging it. */
-    fun drag(amount: Offset, slop: Float): Boolean {
+    /** A finger on the row or tile is at [at]. */
+    fun fingerAt(at: Offset) {
+        finger = at
+    }
+
+    /**
+     * Moves the favorite the grip holds by [amount], dragged once past [touchSlop] after a long press
+     * and at once after the handle; true for the step that starts dragging it.
+     */
+    fun drag(amount: Offset, touchSlop: Float): Boolean {
+        if (!holding) return false
         val before = session.moved
-        session.drag(if (alongList) Offset(0f, amount.y) else amount, slop)
+        session.drag(if (alongList) Offset(0f, amount.y) else amount, if (pressed) touchSlop else 0f)
         return !before && session.moved
     }
 
-    fun drop() = session.drop(key, settleSpec())
+    /** No finger is down on the row or tile any more, so what the grip holds is set down. */
+    fun letGo() {
+        finger = null
+        if (!holding) return
+        holding = false
+        session.drop(key, settleSpec())
+    }
 }
 
 /**
@@ -426,61 +466,65 @@ internal fun rememberFavoriteGrip(
 }
 
 /**
- * Picks up the favorite of [grip], a row or a tile, with this element's drags, after a long press
- * when [afterLongPress] and at once otherwise, as on a row's handle; with no [grip], nothing is
- * picked up here. It is picked up by [touch], the touch of its row or tile, only while that may act
- * among the page's operations. A long press picked up plays the long-press feedback a long-clickable control
- * would, and the handle the light step a drag past a place plays. [onLifted] runs as the favorite
- * is picked up and [onDragged] as it starts being dragged rather than only held. Only a drag whose
- * start picked the favorite up moves it and sets it down, so a second finger on another favorite
- * while one is held takes nothing over. The drag keeps what it picked up and always sets that down
- * as it ends, even when it is cut off, as when the mode it started in ends under the finger or the
- * row or tile leaves.
+ * Moves the favorite of [grip], a row or a tile, with the finger on this element, the row or tile,
+ * once the grip holds it. The grip picks it up through the element's own long press, which the
+ * element's clickable recognises, or through a drag on a row's handle; with no [grip], nothing is
+ * picked up or moved here. The finger is followed, or another still down once it lifts, until the
+ * last one lifts or the gesture is cut off, as when the mode it started in ends under the finger or
+ * the row or tile leaves, and what the grip holds is always set down then. Only the grip that
+ * picked the favorite up moves it, so a second finger on another favorite while one is held takes
+ * nothing over. [onDragged] runs as the favorite starts being dragged rather than only held.
  */
 @Composable
-internal fun Modifier.favoritePickUp(
-    grip: FavoriteGrip?,
-    touch: PageTouch,
-    afterLongPress: Boolean,
-    onLifted: () -> Unit = {},
-    onDragged: () -> Unit = {},
-): Modifier {
-    val haptics = rememberHaptics()
+internal fun Modifier.favoriteHold(grip: FavoriteGrip?, onDragged: () -> Unit = {}): Modifier {
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-    val lifted by rememberUpdatedState(onLifted)
     val dragged by rememberUpdatedState(onDragged)
-    return pointerInput(grip, touch, afterLongPress, rtl) {
+    return pointerInput(grip, rtl) {
         if (grip == null) return@pointerInput
-        var held = false
-        // After a long press the finger rests where it pressed, so the favorite counts as dragged
-        // once it moves past the touch slop; on the handle the detector has waited the slop out.
-        val slop = if (afterLongPress) viewConfiguration.touchSlop else 0f
-        val start: (Offset) -> Unit = { at ->
-            // Places are laid out from the right in a right-to-left layout, so the finger is too.
-            held = grip.pickUp(touch, if (rtl) Offset(size.width - at.x, at.y) else at)
-            if (held) {
-                if (afterLongPress) haptics.longPress() else haptics.step()
-                lifted()
+        // Places are laid out from the right in a right-to-left layout, so the finger is too.
+        fun mirrored(at: Offset) = if (rtl) Offset(size.width - at.x, at.y) else at
+        awaitEachGesture {
+            // Seen even once consumed: the element's clickable consumes the press, and every event
+            // after its long press.
+            val down = awaitFirstDown(requireUnconsumed = false)
+            var pointer = down.id
+            grip.fingerAt(mirrored(down.position))
+            try {
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val change = event.changes.firstOrNull { it.id == pointer && it.pressed }
+                        ?: event.changes.firstOrNull { it.pressed }
+                        ?: break
+                    pointer = change.id
+                    grip.fingerAt(mirrored(change.position))
+                    if (grip.holding) {
+                        change.consume()
+                        val amount = change.positionChangeIgnoreConsumed()
+                        if (grip.drag(if (rtl) Offset(-amount.x, amount.y) else amount, viewConfiguration.touchSlop)) dragged()
+                    }
+                }
+            } finally {
+                // Also as the gesture is cut off, so nothing picked up outlives its finger.
+                grip.letGo()
             }
         }
-        val end: () -> Unit = {
-            if (held) grip.drop()
-            held = false
-        }
-        val move: (PointerInputChange, Offset) -> Unit = { change, amount ->
+    }
+}
+
+/**
+ * Picks the favorite of [grip] up by [touch], its row's, as a drag on the row's handle starts, at
+ * once rather than after a long press, playing the light step a drag past a place plays; the row's
+ * [favoriteHold] moves it from there. With no [grip], nothing is picked up here.
+ */
+@Composable
+internal fun Modifier.favoriteHandle(grip: FavoriteGrip?, touch: PageTouch): Modifier {
+    val haptics = rememberHaptics()
+    return pointerInput(grip, touch) {
+        if (grip == null) return@pointerInput
+        detectDragGestures(onDragStart = { if (grip.pickUp(touch, pressed = false)) haptics.step() }) { change, _ ->
+            // A drag on the handle is the handle's whether it picked the favorite up or was refused,
+            // so neither the list's scroll nor the row's swipe takes it.
             change.consume()
-            if (held && grip.drag(if (rtl) Offset(-amount.x, amount.y) else amount, slop)) dragged()
-        }
-        try {
-            if (afterLongPress) {
-                detectDragGesturesAfterLongPress(onDragStart = start, onDragEnd = end, onDragCancel = end, onDrag = move)
-            } else {
-                detectDragGestures(onDragStart = start, onDragEnd = end, onDragCancel = end, onDrag = move)
-            }
-        } finally {
-            // Cut off, detectDragGestures says nothing, unlike the long-press detector, so what was
-            // picked up is set down here.
-            end()
         }
     }
 }
