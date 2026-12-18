@@ -42,11 +42,27 @@ internal object OpenInProtocol {
     /** Asks an app whose result is replaced to show the text to its camera instead. */
     const val EXTRA_CAMERA_FEED = "camera_feed"
 
+    /**
+     * The [PROTOCOL] the sender speaks. A receiver declines a handoff of any other protocol with
+     * [RESULT_INCOMPATIBLE], since it cannot tell what the request means.
+     */
+    const val EXTRA_PROTOCOL = "protocol"
+
+    /**
+     * What the handoff broadcasts mean, raised with every change an older receiver would misread.
+     * The framework reloads the module in a running app as FerryQR updates, so a receiver is older
+     * than its sender only while that reload has not come through.
+     */
+    const val PROTOCOL = 1
+
     /** A receiver took the request. */
     const val RESULT_ACCEPTED = -1
 
     /** A receiver saw the request but cannot serve it, so retrying is pointless. */
     const val RESULT_DECLINED = 1
+
+    /** A receiver speaks another [PROTOCOL], which lasts until the app restarts. */
+    const val RESULT_INCOMPATIBLE = 2
 
     /** The initial code, left unchanged when no receiver is registered. */
     const val RESULT_UNANSWERED = 0

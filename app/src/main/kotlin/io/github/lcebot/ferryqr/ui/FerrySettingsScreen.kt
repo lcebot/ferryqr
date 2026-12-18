@@ -238,11 +238,11 @@ private fun AppSettingItem(app: AppSetting, installed: Boolean?, shape: Shape) {
         false -> stringResource(R.string.app_not_installed)
         true -> when (state) {
             ModuleState.Unknown -> stringResource(R.string.module_checking)
-            ModuleState.Inactive -> stringResource(R.string.module_inactive)
+            ModuleState.NotDetected -> stringResource(R.string.module_not_detected)
             ModuleState.OutOfScope -> stringResource(R.string.module_out_of_scope)
             ModuleState.Enabled -> stringResource(R.string.module_enabled, name)
             ModuleState.Loaded -> stringResource(R.string.module_active)
-            ModuleState.Outdated -> stringResource(R.string.module_outdated, name)
+            ModuleState.Outdated, ModuleState.Incompatible -> stringResource(R.string.module_outdated, name)
         }
     }
     AppRow({ AppIcon(app.pkg, R.drawable.ic_apps, Modifier.size(24.dp)) }, name, status, working, shape) {

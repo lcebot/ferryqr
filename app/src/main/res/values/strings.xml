@@ -207,7 +207,7 @@
     <string name="app_not_installed">Not installed</string>
     <string name="module_active">Module active</string>
     <string name="module_checking">Checking…</string>
-    <string name="module_inactive">FerryQR is not enabled in LSPosed</string>
+    <string name="module_not_detected">LSPosed is not running, or the module is not enabled in it</string>
     <string name="module_out_of_scope">Not in the FerryQR scope in LSPosed</string>
     <string name="module_enabled">Enabled. If %1$s was already open, restart it once.</string>
     <string name="module_outdated">Restart %1$s to load the updated FerryQR</string>

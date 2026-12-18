@@ -21,6 +21,8 @@ import io.github.lcebot.ferryqr.openin.Strategy
 import io.github.lcebot.ferryqr.openin.TypeMapping
 import io.github.libxposed.api.XposedInterface
 import java.lang.ref.WeakReference
+import java.lang.reflect.Constructor
+import java.lang.reflect.Modifier
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -225,6 +227,9 @@ private class HandoffReceiver(private val handoff: Handoff) : BroadcastReceiver(
 
     private fun answer(context: Context, intent: Intent): Int {
         if (!permissionIsFerryQRs(context)) return OpenInProtocol.RESULT_DECLINED
+        if (intent.getIntExtra(OpenInProtocol.EXTRA_PROTOCOL, 0) != OpenInProtocol.PROTOCOL) {
+            return OpenInProtocol.RESULT_INCOMPATIBLE
+        }
         val id = intent.getLongExtra(OpenInProtocol.EXTRA_ID, 0L)
         if (id != 0L && id == lastId) return lastResult
         val result = if (handoff.accept(intent)) OpenInProtocol.RESULT_ACCEPTED else OpenInProtocol.RESULT_DECLINED
@@ -366,11 +371,13 @@ private class FinishWithResult(
  * other arguments mapped, as only its meaning is known.
  *
  * Pictures, and text while the camera feed is asked for, are shown to the camera as they are. Text
- * also goes that way when the result class is missing from this version of the app.
+ * also goes that way when the result class is missing from this version of the app, or when the
+ * framework runs the hook yet leaves the arguments as they were, which would let the placeholder
+ * through to the app.
  */
 private class ReplaceResult(
     xposed: XposedInterface,
-    pkg: String,
+    private val pkg: String,
     private val strategy: Strategy.ReplaceResult,
     classLoader: ClassLoader,
 ) : Handoff {
@@ -379,19 +386,25 @@ private class ReplaceResult(
     @Volatile
     private var armed: Armed? = null
 
-    /** Whether the known result constructor is hooked; text is shown to the camera when it is not. */
-    private val replaces: Boolean
+    /** The known result constructor, hooked; text is shown to the camera when it is null. */
+    private val known: Constructor<*>?
+
+    /**
+     * Whether a result built through [known] carries the content, found once by building one as the
+     * first handoff arrives rather than as the app starts, since most starts never see a handoff.
+     */
+    private val replaces: Boolean by lazy { known != null && carriesContent(known) }
 
     init {
         // The camera carries every picture and every placeholder, so without it nothing reaches the app.
         CameraHooks.install(xposed)
-        replaces = try {
+        known = try {
             val type = Class.forName(strategy.className, false, classLoader)
-            val known = strategy.params.map { classOf(it, classLoader) }.toTypedArray()
-            var hookedKnown = false
+            val knownParams = strategy.params.map { classOf(it, classLoader) }.toTypedArray()
+            var hookedKnown: Constructor<*>? = null
             for ((i, ctor) in type.declaredConstructors.withIndex()) {
                 val params = ctor.parameterTypes
-                val isKnown = params.contentEquals(known)
+                val isKnown = params.contentEquals(knownParams)
                 // Only a String argument can carry the placeholder, and the known constructor takes
                 // it as its text. Worked out here, so a result built while nothing is armed costs
                 // the app no more than a read.
@@ -402,20 +415,63 @@ private class ReplaceResult(
                 }
                 if (strings.isEmpty()) continue
                 xposed.around(ctor, "$pkg:result:$i") { chain -> replace(chain, strings, isKnown) }
-                hookedKnown = hookedKnown || isKnown
+                if (isKnown) hookedKnown = ctor
             }
-            if (!hookedKnown) HookLog.w("result constructor of $pkg not found, text goes through the camera")
+            if (hookedKnown == null) HookLog.w("result constructor of $pkg not found, text goes through the camera")
             hookedKnown
         } catch (t: Throwable) {
             HookLog.w("result of $pkg cannot be replaced, text goes through the camera", t)
-            false
+            null
         }
+    }
+
+    /**
+     * Builds a result from a placeholder of its own through [ctor] and looks for the content among its
+     * fields. The decoder may build a result meanwhile, which finds its argument unlike this
+     * placeholder and is left as it is.
+     */
+    private fun carriesContent(ctor: Constructor<*>): Boolean = try {
+        val placeholder = "FERRYQR CHECK"
+        val content = "FERRYQR CHECKED"
+        armed = Armed(placeholder, content, content.toByteArray(Charsets.UTF_8), null, SystemClock.uptimeMillis() + ARMED_MS)
+        val args = ctor.parameterTypes.map { blank(it) }.toTypedArray()
+        args[strategy.textArg] = placeholder
+        val result = ctor.newInstance(*args)
+        val carries = generateSequence<Class<*>>(result.javaClass) { it.superclass }
+            .flatMap { it.declaredFields.asSequence() }
+            .filter { it.type == String::class.java && !Modifier.isStatic(it.modifiers) }
+            .any { field ->
+                field.isAccessible = true
+                field.get(result) == content
+            }
+        if (!carries) HookLog.w("results of $pkg keep what was read, text goes through the camera")
+        carries
+    } catch (t: Throwable) {
+        HookLog.w("results of $pkg cannot be checked, text goes through the camera", t)
+        false
+    } finally {
+        armed = null
+    }
+
+    /** A value of [type] for an argument whose meaning is unknown. */
+    private fun blank(type: Class<*>): Any? = when {
+        type == String::class.java -> ""
+        type.isArray -> java.lang.reflect.Array.newInstance(type.componentType!!, 0)
+        !type.isPrimitive -> null
+        type == Boolean::class.javaPrimitiveType -> false
+        type == Char::class.javaPrimitiveType -> ' '
+        type == Byte::class.javaPrimitiveType -> 0.toByte()
+        type == Short::class.javaPrimitiveType -> 0.toShort()
+        type == Long::class.javaPrimitiveType -> 0L
+        type == Float::class.javaPrimitiveType -> 0f
+        type == Double::class.javaPrimitiveType -> 0.0
+        else -> 0
     }
 
     override fun accept(intent: Intent): Boolean {
         val id = intent.getLongExtra(OpenInProtocol.EXTRA_ID, 0L)
         val text = intent.getStringExtra(OpenInProtocol.EXTRA_TEXT)
-        if (text == null || !replaces || intent.getBooleanExtra(OpenInProtocol.EXTRA_CAMERA_FEED, false)) {
+        if (text == null || intent.getBooleanExtra(OpenInProtocol.EXTRA_CAMERA_FEED, false) || !replaces) {
             armed = null
             // A picture shows the code as it is; text alone is drawn as a QR code.
             val picture = intent.getByteArrayExtra(OpenInProtocol.EXTRA_IMAGE)
