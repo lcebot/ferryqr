@@ -17,7 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.DropdownMenuGroup
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.DropdownMenuPopup
+import androidx.compose.material3.DropdownMenuPopupPositionProvider
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
@@ -33,18 +33,22 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layout
@@ -57,6 +61,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import io.github.lcebot.ferryqr.R
@@ -310,8 +317,11 @@ private fun SwipeBackground(
     }
     Box(
         modifier = modifier
-            .clip(shape)
-            .background(if (alignment == null) Color.Transparent else container)
+            // Drawn in the shape as it is at each frame, since the corners change with the neighbours
+            // and the pull; a clip keeps the outline it was first made with and may show square corners.
+            .drawBehind {
+                if (alignment != null) drawOutline(shape.createOutline(size, layoutDirection, this), container)
+            }
             .padding(horizontal = 24.dp),
         contentAlignment = alignment ?: Alignment.Center,
     ) {
@@ -334,22 +344,28 @@ private fun SwipeBackground(
  */
 @Composable
 private fun EntryMenu(entry: HistoryEntry, at: () -> Offset, expanded: Boolean, onDismiss: () -> Unit, actions: EntryActions) {
-    val position = remember(at) {
+    // The touch is read through the latest lambda, so the position, and the popup placed by it, stay
+    // the same across recompositions rather than being made anew with each new lambda.
+    val touch by rememberUpdatedState(at)
+    val position = remember {
         MenuAnchorPosition.Custom(
             xCandidates = {
-                val x = anchorBounds.left + at().x.roundToInt()
+                val x = anchorBounds.left + touch().x.roundToInt()
                 if (layoutDirection == LayoutDirection.Ltr) intListOf(x, x - menuSize.width) else intListOf(x - menuSize.width, x)
             },
             yCandidates = {
-                val y = anchorBounds.top + at().y.roundToInt()
+                val y = anchorBounds.top + touch().y.roundToInt()
                 intListOf(y, y - menuSize.height)
             },
         )
     }
-    DropdownMenuPopup(
+    val placed = MenuDefaults.rememberDropdownMenuPopupPositionProvider(position)
+    val pinned = remember(placed) { PinnedPosition(placed) }
+    SideEffect { pinned.track(expanded) }
+    MenuPopup(
         expanded = expanded,
         onDismissRequest = onDismiss,
-        popupPositionProvider = MenuDefaults.rememberDropdownMenuPopupPositionProvider(position),
+        popupPositionProvider = pinned,
     ) {
         val keep = buildList {
             if (entry.favorite) {
@@ -392,6 +408,41 @@ private fun EntryMenu(entry: HistoryEntry, at: () -> Offset, expanded: Boolean, 
                 onDismiss,
                 destructive = true,
             )
+        }
+    }
+}
+
+/**
+ * Keeps a menu opened at a touch where it first opened, until it opens again. The entry it opens on
+ * may move under it: one lifted by the long press follows the finger's small movements, settles back
+ * as the finger lifts, and is dragged away as the menu closes. A popup is a window of its own, placed
+ * a frame after the page moves, so following the entry it would trail and shake.
+ */
+private class PinnedPosition(private val placed: DropdownMenuPopupPositionProvider) : DropdownMenuPopupPositionProvider {
+    // The origin the menu grows from, which the placement worked out with the place it keeps.
+    override val transformOrigin: TransformOrigin get() = placed.transformOrigin
+
+    private var pinned: IntOffset? = null
+    private var pinnedSize = IntSize.Zero
+    private var open = false
+
+    /** A menu opening anew is placed anew; one open, or still closing, keeps its place. */
+    fun track(expanded: Boolean) {
+        if (expanded && !open) pinned = null
+        open = expanded
+    }
+
+    override fun calculatePosition(
+        anchorBounds: IntRect,
+        windowSize: IntSize,
+        layoutDirection: LayoutDirection,
+        popupContentSize: IntSize,
+    ): IntOffset {
+        // Placed again only if its own size changes, as it does once its content is first measured.
+        pinned?.let { if (popupContentSize == pinnedSize) return it }
+        return placed.calculatePosition(anchorBounds, windowSize, layoutDirection, popupContentSize).also {
+            pinned = it
+            pinnedSize = popupContentSize
         }
     }
 }

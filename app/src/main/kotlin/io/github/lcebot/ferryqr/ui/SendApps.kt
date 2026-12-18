@@ -24,7 +24,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material3.DropdownMenuGroup
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.DropdownMenuPopup
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
@@ -340,7 +339,7 @@ internal fun AppMenu(
     onSend: (SendApp) -> Unit,
     focusable: Boolean,
 ) {
-    DropdownMenuPopup(
+    MenuPopup(
         expanded = expanded,
         onDismissRequest = onDismiss,
         properties = PopupProperties(focusable = focusable),

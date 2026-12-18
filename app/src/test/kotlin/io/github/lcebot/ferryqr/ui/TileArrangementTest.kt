@@ -70,7 +70,7 @@ class TileArrangementTest {
 
     @Test
     fun rowsPastThoseMeasuredFollowAtTheTallestHeight() {
-        val heights = RowHeights(intArrayOf(50, 80), 10)
+        val heights = RowHeights().apply { update(intArrayOf(50, 80), 2, 10) }
         assertEquals(0, heights.top(0))
         assertEquals(60, heights.top(1))
         assertEquals(150, heights.top(2))
@@ -83,8 +83,17 @@ class TileArrangementTest {
     }
 
     @Test
+    fun heightsTakenAnewForgetTheRowsBefore() {
+        val heights = RowHeights().apply { update(intArrayOf(50, 80, 120), 3, 10) }
+        heights.update(intArrayOf(40, 0, 0), 1, 10)
+        assertEquals(40, heights.height(2))
+        assertEquals(100, heights.top(2))
+        assertEquals(40, heights.total(1))
+    }
+
+    @Test
     fun rowsBeforeAnyAreMeasuredStackByTheGap() {
-        val heights = RowHeights(IntArray(0), 10)
+        val heights = RowHeights().apply { update(IntArray(0), 0, 10) }
         assertEquals(0, heights.top(0))
         assertEquals(20, heights.top(2))
         assertEquals(0, heights.height(2))

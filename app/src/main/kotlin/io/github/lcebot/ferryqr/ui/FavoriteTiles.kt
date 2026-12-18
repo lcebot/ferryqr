@@ -167,7 +167,7 @@ private fun TileSlot(
 ) {
     val tile = record.key
     val motion = MaterialTheme.motionScheme
-    val showSpec = motion.defaultEffectsSpec<Float>()
+    val showSpec = motion.slowEffectsSpec<Float>()
     val growSpec = motion.defaultSpatialSpec<Float>()
     val grip = rememberFavoriteGrip(tile, session, board, alongList = false, settle = settleSpec)
     val visible = tileVisible(tile, gone, session, arrangement, rowsShown)

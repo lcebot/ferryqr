@@ -95,6 +95,14 @@ internal class TileRecord(var entry: HistoryEntry, visible: Boolean) {
 
     /** Where the tile was last placed in its place, where it fades out once it leaves. */
     var lastRect: Rect? = null
+        private set
+
+    /** Keeps where the tile is placed as [lastRect], made anew only once it moves. */
+    fun keepPlace(x: Float, y: Float, width: Int, height: Int) {
+        val last = lastRect
+        if (last != null && last.left == x && last.top == y && last.width == width.toFloat() && last.height == height.toFloat()) return
+        lastRect = Rect(x, y, x + width, y + height)
+    }
 
     /** Where the tile is drawn while it follows its place, or null while it has none to follow. */
     val drawnAt: Rect? get() = motion.takeIf { it.placed }?.value?.value
@@ -177,7 +185,15 @@ internal class TileBoard(private val session: FavoriteDragSession) : FavoriteDra
      * How tall each row of tiles comes out as the list item lays its tiles out, the same as a
      * history row with as many lines, measured each time the tiles are laid out.
      */
-    private var heights = RowHeights(IntArray(0), 0)
+    private val heights = RowHeights()
+
+    /**
+     * What each pass of measuring keeps for its placing, one for the lookahead pass and one for the
+     * pass that lays the tiles out, so measuring on every frame of a glide makes no garbage and
+     * neither pass places what the other measured.
+     */
+    private val ahead = MeasureBuffers()
+    private val main = MeasureBuffers()
 
     /**
      * The arrangement worked out for an order a drag has moved on ahead of the composition, and what
@@ -283,61 +299,95 @@ internal class TileBoard(private val session: FavoriteDragSession) : FavoriteDra
     /**
      * Lays out [tiles], measured by [measurables], each in its place among the rows shown, those in
      * hand or gliding into their places where the session draws them, and the drop zone, the last of
-     * [measurables], where the tile it marks will land.
+     * [measurables], where the tile it marks will land. Where each tile goes is left as [targets] only
+     * when it changes, so a frame that moves the tiles along their way publishes nothing.
      */
     fun measure(scope: MeasureScope, measurables: List<Measurable>, constraints: Constraints, tiles: List<ShownTile>): MeasureResult {
         val arrangement = this.arrangement
         val rowsShown = this.rowsShown
-        val zoneMeasurable = measurables[tiles.size]
+        val rows = arrangement.rows
+        val count = tiles.size
+        val zoneMeasurable = measurables[count]
+        val buffers = if (scope.isLookingAhead) ahead else main
+        buffers.fit(count, rows)
+        val placeables = buffers.placeables
+        val tallest = buffers.tallest
+        val movingTallest = buffers.movingTallest
+        tallest.fill(0, 0, rows)
+        movingTallest.fill(0, 0, rows)
         // Tiles in their places take the height the list item gives itself at the width they are
         // drawn at, as the rows below do, and each row is as tall as its tallest tile. Only a name
         // too long for a whole row wraps to a second line, and such a tile has its row to itself,
         // so a row never holds tiles of different heights. Tiles in hand or gliding into their
         // places and those fading out keep the size they are drawn at, and a row holding only tiles
         // that move keeps the height they are drawn at.
-        val placeables = arrayOfNulls<Placeable>(tiles.size)
-        val tallest = IntArray(arrangement.rows)
-        val movingTallest = IntArray(arrangement.rows)
-        tiles.forEachIndexed { i, tile ->
+        for (i in 0 until count) {
+            placeables[i] = null
+            val tile = tiles[i]
+            if (tile.gone) continue
             val key = tile.record.key
-            if (tile.gone) return@forEachIndexed
-            val spot = arrangement.byKey[key] ?: return@forEachIndexed
+            val spot = arrangement.byKey[key] ?: continue
             val moving = session.positionOf(key)
             if (moving != null) {
                 movingTallest[spot.row] = max(movingTallest[spot.row], moving.height.roundToInt())
-                return@forEachIndexed
+                continue
             }
             val width = atLeastOwn(key, tile.record.drawnAt?.width ?: spot.width.toFloat())
-            placeables[i] = measurables[i].measure(Constraints(minWidth = width, maxWidth = width))
-                .also { tallest[spot.row] = max(tallest[spot.row], it.height) }
+            val placeable = measurables[i].measure(Constraints(minWidth = width, maxWidth = width))
+            placeables[i] = placeable
+            tallest[spot.row] = max(tallest[spot.row], placeable.height)
         }
-        for (row in tallest.indices) if (tallest[row] == 0) tallest[row] = movingTallest[row]
-        val heights = RowHeights(tallest, arrangement.gap)
-        this.heights = heights
+        for (row in 0 until rows) if (tallest[row] == 0) tallest[row] = movingTallest[row]
+        val heights = heights
+        heights.update(tallest, rows, arrangement.gap)
         // Where each tile is drawn: a tile in its place glides to a new one, in place and width,
         // from where it is drawn; one that moves and one fading out are drawn where they are, and a
         // tile set down starts afresh in its place.
-        val settled = HashMap<String, Rect>()
-        val placed = tiles.mapIndexed { i, tile ->
-            val key = tile.record.key
-            val drawn = session.positionOf(key) ?: when {
-                tile.gone -> tile.record.lastRect
-                else -> arrangement.byKey[key]?.let { spot ->
-                    val place = arrangement.rectOf(spot, heights)
-                    settled[key] = place
-                    tile.record.drawnAt ?: place
+        val published = targets
+        var inPlace = 0
+        var moved = false
+        for (i in 0 until count) {
+            val tile = tiles[i]
+            val record = tile.record
+            val key = record.key
+            var drawn = session.positionOf(key)
+            if (drawn == null) {
+                if (tile.gone) {
+                    drawn = record.lastRect
+                } else {
+                    val spot = arrangement.byKey[key]
+                    if (spot != null) {
+                        inPlace++
+                        if (!published[key].isAt(spot, heights)) moved = true
+                        drawn = record.drawnAt ?: arrangement.rectOf(spot, heights)
+                    }
                 }
-            } ?: return@mapIndexed null
-            val placeable = placeables[i] ?: measurables[i].measure(
-                Constraints.fixed(atLeastOwn(key, drawn.width), drawn.height.roundToInt().coerceAtLeast(0)),
-            )
-            placeable to drawn.topLeft
+            }
+            if (drawn == null) {
+                placeables[i] = null
+                continue
+            }
+            buffers.x[i] = drawn.left
+            buffers.y[i] = drawn.top
+            if (placeables[i] == null) {
+                placeables[i] = measurables[i].measure(
+                    Constraints.fixed(atLeastOwn(key, drawn.width), drawn.height.roundToInt().coerceAtLeast(0)),
+                )
+            }
         }
-        targets = settled
+        if (moved || inPlace != published.size) {
+            targets = HashMap<String, Rect>(inPlace).also { settled ->
+                tiles.forEach { tile ->
+                    val key = tile.record.key
+                    if (tile.gone || session.positionOf(key) != null) return@forEach
+                    arrangement.byKey[key]?.let { settled[key] = arrangement.rectOf(it, heights) }
+                }
+            }
+        }
         // The drop zone marks where the tile last picked up will land, as large as its place there,
         // and follows that place as the tiles do theirs.
         val landing = session.marked?.takeIf { session.isMoving(it) }?.let { arrangement.byKey[it] }
-            ?.let { arrangement.rectOf(it, heights) }
+            ?.let { spot -> zoneTarget?.takeIf { it.isAt(spot, heights) } ?: arrangement.rectOf(spot, heights) }
         zoneTarget = landing
         val ghost = zone.alpha.value
         val zoneDrawn = landing?.let { place -> zone.drawnAt?.takeIf { ghost > 0f } ?: place }
@@ -348,18 +398,20 @@ internal class TileBoard(private val session: FavoriteDragSession) : FavoriteDra
             if (zoneDrawn != null && zonePlaceable != null && ghost > 0f) {
                 zonePlaceable.placeRelative(zoneDrawn.left.roundToInt(), zoneDrawn.top.roundToInt())
             }
-            placed.forEachIndexed { i, item ->
-                val (placeable, at) = item ?: return@forEachIndexed
+            for (i in 0 until count) {
+                val placeable = placeables[i] ?: continue
                 val tile = tiles[i]
                 val record = tile.record
                 val visible = tileVisible(record.key, tile.gone, session, arrangement, rowsShown)
                 val drawing = record.drawing(visible)
-                if (drawing == TileDrawing.Hidden) return@forEachIndexed
-                if (!tile.gone) record.lastRect = Rect(at, Size(placeable.width.toFloat(), placeable.height.toFloat()))
-                val y = at.y.roundToInt()
-                placeable.placeRelativeWithLayer(at.x.roundToInt(), y, zIndex = if (drawing == TileDrawing.Lifted) 1f else 0f) {
+                if (drawing == TileDrawing.Hidden) continue
+                val x = buffers.x[i]
+                val y = buffers.y[i]
+                if (!tile.gone) record.keepPlace(x, y, placeable.width, placeable.height)
+                val top = y.roundToInt()
+                placeable.placeRelativeWithLayer(x.roundToInt(), top, zIndex = if (drawing == TileDrawing.Lifted) 1f else 0f) {
                     if (drawing == TileDrawing.Resting) {
-                        val below = shownHeight.toFloat() - y
+                        val below = shownHeight.toFloat() - top
                         if (below < size.height) {
                             clip = true
                             shape = CutOffBelow(below)
@@ -435,6 +487,40 @@ internal class TileBoard(private val session: FavoriteDragSession) : FavoriteDra
                 .also { neighbours[pull] = it }
         return worked.third[tile]
     }
+}
+
+/** What one pass of measuring the tiles keeps for its placing, grown as the tiles and rows need. */
+private class MeasureBuffers {
+    var placeables = arrayOfNulls<Placeable>(0)
+        private set
+    var x = FloatArray(0)
+        private set
+    var y = FloatArray(0)
+        private set
+    var tallest = IntArray(0)
+        private set
+    var movingTallest = IntArray(0)
+        private set
+
+    fun fit(tiles: Int, rows: Int) {
+        if (placeables.size < tiles) {
+            placeables = arrayOfNulls(tiles)
+            x = FloatArray(tiles)
+            y = FloatArray(tiles)
+        }
+        if (tallest.size < rows) {
+            tallest = IntArray(rows)
+            movingTallest = IntArray(rows)
+        }
+    }
+}
+
+/** Whether this is the place of [spot] in rows of [heights], so a place that has not moved is kept rather than made again. */
+private fun Rect?.isAt(spot: TileSpot, heights: RowHeights): Boolean {
+    if (this == null) return false
+    val top = heights.top(spot.row).toFloat()
+    return left == spot.x.toFloat() && this.top == top &&
+        right == (spot.x + spot.width).toFloat() && bottom == top + heights.height(spot.row)
 }
 
 /** Keeps what it shapes down to [bottom] pixels from its top, for a tile the favorites do not yet show whole. */

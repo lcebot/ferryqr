@@ -79,22 +79,40 @@ internal class TileArrangement(
 }
 
 /**
- * How tall each row of tiles is, as the tiles in it came out, and how far down each starts with
- * [gap] between them. A row not yet measured, as one a drag has just opened, takes the tallest.
+ * How tall each row of tiles is, as the tiles in it came out, and how far down each starts with a
+ * gap between them. A row not yet measured, as one a drag has just opened, takes the tallest. Taken
+ * anew each time the tiles are measured, into the same arrays.
  */
-internal class RowHeights(private val heights: IntArray, private val gap: Int) {
-    private val fallback = heights.maxOrNull() ?: 0
-    private val tops = IntArray(heights.size).also { tops ->
-        for (row in 1 until heights.size) tops[row] = tops[row - 1] + heights[row - 1] + gap
+internal class RowHeights {
+    private var heights = IntArray(0)
+    private var tops = IntArray(0)
+    private var count = 0
+    private var gap = 0
+    private var fallback = 0
+
+    /** Takes the first [rows] of [measured] as the heights of the rows, with [gap] between them. */
+    fun update(measured: IntArray, rows: Int, gap: Int) {
+        if (heights.size < rows) {
+            heights = IntArray(rows)
+            tops = IntArray(rows)
+        }
+        measured.copyInto(heights, 0, 0, rows)
+        count = rows
+        this.gap = gap
+        fallback = 0
+        for (row in 0 until rows) {
+            fallback = maxOf(fallback, heights[row])
+            tops[row] = if (row == 0) 0 else tops[row - 1] + heights[row - 1] + gap
+        }
     }
 
-    fun height(row: Int): Int = heights.getOrElse(row) { fallback }
+    fun height(row: Int): Int = if (row in 0 until count) heights[row] else fallback
 
     fun top(row: Int): Int = when {
         row <= 0 -> 0
-        row < tops.size -> tops[row]
-        tops.isEmpty() -> row * (fallback + gap)
-        else -> tops.last() + heights.last() + gap + (row - tops.size) * (fallback + gap)
+        row < count -> tops[row]
+        count == 0 -> row * (fallback + gap)
+        else -> tops[count - 1] + heights[count - 1] + gap + (row - count) * (fallback + gap)
     }
 
     /** How tall the first [rows] rows stand together. */

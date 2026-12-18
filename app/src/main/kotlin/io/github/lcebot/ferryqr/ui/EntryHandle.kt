@@ -167,7 +167,10 @@ internal fun rememberEntryHandle(
         touch = touch,
         menu = menu,
         grip = grip,
-        interactions = rememberLiftedInteraction(session.isHeld(key)),
+        // The dragged look, the reorder tokens' tertiary container, lasts from the long press until
+        // the entry is set down or its menu closes, whichever is later. Ending it as the finger lifts
+        // would flash the whole entry in that colour for a long press that only opens the menu.
+        interactions = rememberLiftedInteraction(session.isHeld(key) || menu.expanded),
         actions = actions,
         list = list,
         session = session,

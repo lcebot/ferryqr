@@ -26,6 +26,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChangeIgnoreConsumed
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import kotlin.math.max
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -289,15 +291,16 @@ internal class FavoriteDragSession(
     }
 
     /**
-     * Lets go of [key], if it is in hand. One only held stays where it is; one dragged, or caught on
-     * its way, has the order reached kept at once, so leaving the page meanwhile loses nothing, and
-     * glides into its place on [spec].
+     * Lets go of [key], if it is in hand. One held and never moved stays where it is. Any other glides
+     * into its place on [spec], one that drifted short of the slop included, since it was drawn under
+     * the finger and would jump back otherwise; the order reached is kept at once, so leaving the
+     * page meanwhile loses nothing.
      */
     fun drop(key: String, spec: FiniteAnimationSpec<Rect>) {
         if (hand != key) return
         hand = null
         val at = moving[key] ?: return
-        if (!moved && !caught) {
+        if (!moved && !caught && travel == Offset.Zero) {
             land(key)
             return
         }
@@ -500,7 +503,8 @@ internal fun Modifier.favoriteHold(grip: FavoriteGrip?, onDragged: () -> Unit = 
                     if (grip.holding) {
                         change.consume()
                         val amount = change.positionChangeIgnoreConsumed()
-                        if (grip.drag(if (rtl) Offset(-amount.x, amount.y) else amount, viewConfiguration.touchSlop)) dragged()
+                        val slop = max(viewConfiguration.touchSlop, HOLD_SLOP.toPx())
+                        if (grip.drag(if (rtl) Offset(-amount.x, amount.y) else amount, slop)) dragged()
                     }
                 }
             } finally {
@@ -510,6 +514,14 @@ internal fun Modifier.favoriteHold(grip: FavoriteGrip?, onDragged: () -> Unit = 
         }
     }
 }
+
+/**
+ * How far a favorite held by a long press travels before it is dragged rather than only held, and
+ * its menu closes: Launcher's threshold for an icon with its shortcuts popup open. A finger resting
+ * after a long press glides on as the press is felt, past the touch slop, and a drag meant to move
+ * the favorite goes this far at once; any further and the neighbours would be slow to make way.
+ */
+private val HOLD_SLOP = 16.dp
 
 /**
  * Picks the favorite of [grip] up by [touch], its row's, as a drag on the row's handle starts, at
