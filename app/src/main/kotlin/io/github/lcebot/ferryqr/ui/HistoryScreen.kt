@@ -8,15 +8,18 @@ import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -27,6 +30,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
@@ -34,9 +38,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.items
@@ -72,23 +79,24 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -112,12 +120,10 @@ import io.github.lcebot.ferryqr.history.FavoriteShortcuts
 import io.github.lcebot.ferryqr.history.HistoryDays
 import io.github.lcebot.ferryqr.history.HistoryEntry
 import java.time.LocalDate
+import kotlinx.coroutines.flow.drop
 
-/**
- * Space above the search field, so it stands apart from the top bar once the bar has collapsed onto
- * it, as it does whenever the list goes up to the field from further down.
- */
-private val SEARCH_FIELD_TOP = 8.dp
+/** Space under the search field, between it and the content scrolling beneath the top bar. */
+private val SEARCH_STRIP_BOTTOM = 8.dp
 
 /** What the history page shows below its top bar. */
 private enum class HistoryContent { LOADING, EMPTY, LIST }
@@ -169,13 +175,14 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
     // The list follows every keystroke: matching a full history takes far less than a frame.
     val applied by remember(query) { derivedStateOf { query.text.toString().trim() } }
     // Only opening the search takes the focus and opens the keyboard, not the field coming back
-    // into view or into a page made again.
+    // into a page made again.
     var focusSearch by remember { mutableStateOf(false) }
-    // Counts the searches opened, each sending the list up to the field once, which the list does
-    // where it holds the field among its items.
-    var toField by remember { mutableIntStateOf(0) }
-    var wentToField by remember { mutableIntStateOf(0) }
     val searchShown = searching && count > 0
+    // What the search finds starts at the top of the list, so each change to the query brings the
+    // list back there. Opening the search leaves the list where it was, as the field stands above it.
+    LaunchedEffect(query, listState) {
+        snapshotFlow { query.text.toString().trim() }.drop(1).collect { listState.requestScrollToItem(0) }
+    }
     // The entries the page lists: those the search matches while it has a query, else all of them.
     // Favorites in their order, a shortcut or the count are about the whole history, so they are
     // read from [lists] rather than from these.
@@ -199,8 +206,6 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
         if (favoriteDrag.active) favoriteDrag.finish(settle)
         searching = true
         focusSearch = true
-        // The field comes as the first item, so the list glides up to it wherever it was scrolled to.
-        toField++
     }
 
     fun closeSearch() {
@@ -257,46 +262,57 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
-            LargeFlexibleTopAppBar(
-                title = { Text(stringResource(R.string.history_title)) },
-                subtitle = { HistoryCount(count, barFade) },
-                navigationIcon = {
-                    IconButton(onClick = { haptics.tap(); onBack() }, shapes = IconButtonDefaults.shapes()) {
-                        Icon(painterResource(R.drawable.ic_arrow_back), stringResource(R.string.back))
-                    }
-                },
-                actions = {
-                    // Checked while the search field shows, which the same button closes again.
-                    BarAction(visible = count > 0, fade = barFade, resize = barResize) {
-                        IconToggleButton(
-                            checked = searchShown,
-                            onCheckedChange = { on ->
-                                haptics.toggle(on)
-                                if (on) openSearch() else closeSearch()
-                            },
-                            shapes = IconButtonDefaults.toggleableShapes(),
-                        ) {
-                            Icon(painterResource(R.drawable.ic_search), stringResource(R.string.search))
+            // The search field stands under the bar as part of it, so the content scrolls beneath
+            // both, and the page's top padding grows by the field as it opens.
+            Column {
+                LargeFlexibleTopAppBar(
+                    title = { Text(stringResource(R.string.history_title)) },
+                    subtitle = { HistoryCount(count, barFade) },
+                    navigationIcon = {
+                        IconButton(onClick = { haptics.tap(); onBack() }, shapes = IconButtonDefaults.shapes()) {
+                            Icon(painterResource(R.drawable.ic_arrow_back), stringResource(R.string.back))
                         }
-                    }
-                    // Importing into an empty history is as useful as exporting a full one, so this
-                    // button always shows. Its menu opens from the box around it, which anchors the menu.
-                    Box {
-                        var menu by remember { mutableStateOf(false) }
-                        IconButton(onClick = { haptics.tap(); menu = true }, shapes = IconButtonDefaults.shapes()) {
-                            Icon(painterResource(R.drawable.ic_more_vert), stringResource(R.string.entry_more))
+                    },
+                    actions = {
+                        // Checked while the search field shows, which the same button closes again.
+                        BarAction(visible = count > 0, fade = barFade, resize = barResize) {
+                            IconToggleButton(
+                                checked = searchShown,
+                                onCheckedChange = { on ->
+                                    haptics.toggle(on)
+                                    if (on) openSearch() else closeSearch()
+                                },
+                                shapes = IconButtonDefaults.toggleableShapes(),
+                            ) {
+                                Icon(painterResource(R.drawable.ic_search), stringResource(R.string.search))
+                            }
                         }
-                        HistoryMenu(
-                            vm = vm,
-                            messages = messages,
-                            expanded = menu,
-                            clearable = recent.isNotEmpty(),
-                            onDismiss = { menu = false },
-                        )
-                    }
-                },
-                scrollBehavior = scrollBehavior,
-            )
+                        // Importing into an empty history is as useful as exporting a full one, so this
+                        // button always shows. Its menu opens from the box around it, which anchors the menu.
+                        Box {
+                            var menu by remember { mutableStateOf(false) }
+                            IconButton(onClick = { haptics.tap(); menu = true }, shapes = IconButtonDefaults.shapes()) {
+                                Icon(painterResource(R.drawable.ic_more_vert), stringResource(R.string.entry_more))
+                            }
+                            HistoryMenu(
+                                vm = vm,
+                                messages = messages,
+                                expanded = menu,
+                                clearable = recent.isNotEmpty(),
+                                onDismiss = { menu = false },
+                            )
+                        }
+                    },
+                    scrollBehavior = scrollBehavior,
+                )
+                SearchStrip(
+                    visible = searchShown,
+                    query = query,
+                    overlapped = { scrollBehavior.state.overlappedFraction > OVERLAP_THRESHOLD },
+                    takeFocus = focusSearch,
+                    onFocused = { focusSearch = false },
+                )
+            }
         },
     ) { padding ->
         val content = when {
@@ -357,16 +373,6 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
                     val pageItems = remember(historyItems, searchShown, hasFavorites, section, groups) {
                         historyItems.build(searchShown, hasFavorites, section, groups)
                     }
-                    // Started from the list's own composition, which the page composes only as it
-                    // lays itself out, so the field is the first item by then. Started from the page,
-                    // the scroll would reach the item that was first before the field came, leaving
-                    // the field just above the view.
-                    LaunchedEffect(toField) {
-                        if (toField > wentToField) {
-                            wentToField = toField
-                            listState.animateScrollToItem(0)
-                        }
-                    }
 
                     // The keyboard the search field opens covers the navigation bar, so the last
                     // entries can be scrolled above whichever of the two reaches higher.
@@ -378,13 +384,9 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
                         top = padding.calculateTopPadding(),
                         bottom = covered + 24.dp,
                     )
-                    // A search that matches nothing centres its empty state in what the field leaves
-                    // in sight, which follows the keyboard frame by frame as it opens and closes.
-                    var fieldHeight by remember { mutableIntStateOf(0) }
-                    val belowField = (
-                        maxHeight - padding.calculateTopPadding() - covered -
-                            with(density) { fieldHeight.toDp() } - ListItemDefaults.SegmentedGap
-                        ).coerceAtLeast(0.dp)
+                    // A search that matches nothing centres its empty state in what the top bar and the
+                    // keyboard leave in sight, following the keyboard frame by frame as it opens and closes.
+                    val inSight = (maxHeight - padding.calculateTopPadding() - covered).coerceAtLeast(0.dp)
                     LazyColumn(
                         state = listState,
                         // Drawn behind every row, as the tiles' zone is behind every tile, so the rows
@@ -401,18 +403,10 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
                     ) {
                         items(pageItems, key = { it.key }, contentType = { it.contentType }) { item ->
                             when (item) {
-                                HistoryItem.Search -> HistorySearchField(
-                                    query = query,
-                                    takeFocus = focusSearch,
-                                    onFocused = { focusSearch = false },
-                                    modifier = animateRow(itemsMove)
-                                        .onSizeChanged { fieldHeight = it.height }
-                                        .padding(top = SEARCH_FIELD_TOP),
-                                )
                                 HistoryItem.NoMatch -> EmptyState(
                                     icon = R.drawable.ic_search_off,
                                     title = stringResource(R.string.history_no_match),
-                                    modifier = animateRow(itemsMove).fillParentMaxWidth().heightIn(min = belowField),
+                                    modifier = animateRow(itemsMove).fillParentMaxWidth().heightIn(min = inSight),
                                 )
                                 HistoryItem.FavoritesHeader -> FavoritesHeader(
                                     operations = magnetic.operations,
@@ -748,19 +742,80 @@ private fun EmptyState(@DrawableRes icon: Int, title: String, modifier: Modifier
 }
 
 /**
- * The search field at the top of the list: Material's search bar input field on the search bar's
- * container colour, with a button that clears [query] while it holds text. It takes the focus and
- * opens the keyboard as it comes while [takeFocus], then says so through [onFocused]. The keyboard's
- * search key only puts the keyboard away, since the list follows the query as it is typed.
+ * Material's top bar turns to its scrolled colour once content lies under it by more than this
+ * fraction of its height, and the search strip turns with it.
+ */
+private const val OVERLAP_THRESHOLD = 0.01f
+
+/**
+ * The search field under the top bar while [visible], fixed there as part of the bar, as Material's
+ * app bar with search holds one: no shadow, and while content is [overlapped] beneath, the strip
+ * takes the bar's scrolled colour and the field the one Material gives a search field in a scrolled
+ * app bar, both on the bar's own colour animation. It opens and closes on the page's spatial spring,
+ * which the page's top padding follows, so the content moves down by the field rather than under it.
  */
 @Composable
-private fun HistorySearchField(query: TextFieldState, takeFocus: Boolean, onFocused: () -> Unit, modifier: Modifier = Modifier) {
+private fun SearchStrip(
+    visible: Boolean,
+    query: TextFieldState,
+    overlapped: () -> Boolean,
+    takeFocus: Boolean,
+    onFocused: () -> Unit,
+) {
+    val barColors = TopAppBarDefaults.topAppBarColors()
+    val currentOverlapped by rememberUpdatedState(overlapped)
+    // Derived, so scrolling recomposes the strip only as the colours change sides.
+    val scrolled by remember { derivedStateOf { currentOverlapped() } }
+    val colorSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Color>()
+    val strip by animateColorAsState(
+        if (scrolled) barColors.scrolledContainerColor else barColors.containerColor,
+        colorSpec,
+        label = "search-strip",
+    )
+    val field by animateColorAsState(
+        if (scrolled) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.surfaceContainer,
+        colorSpec,
+        label = "search-field",
+    )
+    val spatial = MaterialTheme.motionScheme.defaultSpatialSpec<IntSize>()
+    val fade = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
+    AnimatedVisibility(
+        visible = visible,
+        enter = expandVertically(spatial, expandFrom = Alignment.Top) + fadeIn(fade),
+        exit = shrinkVertically(spatial, shrinkTowards = Alignment.Top) + fadeOut(fade),
+    ) {
+        HistorySearchField(
+            query = query,
+            takeFocus = takeFocus,
+            onFocused = onFocused,
+            container = field,
+            modifier = Modifier
+                .drawBehind { drawRect(strip) }
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                .padding(start = 16.dp, end = 16.dp, bottom = SEARCH_STRIP_BOTTOM),
+        )
+    }
+}
+
+/**
+ * The search field: Material's search bar input field on [container], with a button that clears
+ * [query] while it holds text. It takes the focus and opens the keyboard as it comes while
+ * [takeFocus], then says so through [onFocused]. The keyboard's search key only puts the keyboard
+ * away, since the list follows the query as it is typed.
+ */
+@Composable
+private fun HistorySearchField(
+    query: TextFieldState,
+    takeFocus: Boolean,
+    onFocused: () -> Unit,
+    container: Color,
+    modifier: Modifier = Modifier,
+) {
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     // The list below is what the field searches, so the field counts as expanded from the start and
     // never opens a search bar's results of its own.
     val bar = rememberSearchBarState(initialValue = SearchBarValue.Expanded)
-    val container = SearchBarDefaults.colors().containerColor
     // The clear button's slot stays in the field, so the text never runs under the button as it comes.
     val holdsText = updateTransition(query.text.isNotEmpty(), label = "search-clear")
     LaunchedEffect(takeFocus) {
