@@ -4,10 +4,13 @@ package io.github.lcebot.ferryqr.ui
 
 import android.text.format.DateUtils
 import androidx.activity.compose.BackHandler
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -23,9 +26,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -33,23 +40,30 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.LargeFlexibleTopAppBar
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SearchBarDefaults
+import androidx.compose.material3.SearchBarValue
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberSearchBarState
 import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -57,19 +71,27 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -82,9 +104,32 @@ import io.github.lcebot.ferryqr.FavoriteLayout
 import io.github.lcebot.ferryqr.HistoryDialog
 import io.github.lcebot.ferryqr.HistoryViewModel
 import io.github.lcebot.ferryqr.R
+import io.github.lcebot.ferryqr.history.DayName
 import io.github.lcebot.ferryqr.history.FavoriteShortcuts
+import io.github.lcebot.ferryqr.history.HistoryDays
 import io.github.lcebot.ferryqr.history.HistoryEntry
 import java.time.LocalDate
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+
+/*
+ * The bar's glyphs are drawn at sizes that make them look equally large. Measured with
+ * icon_metrics.py, the square root of the area of the convex hull of each glyph's ink is 0.639 of
+ * the side for clearing, 0.567 for searching and 0.502 for import and export. Clearing keeps the
+ * standard 24dp, so searching is drawn at 24 * 0.639 / 0.567 and import and export at
+ * 24 * 0.639 / 0.502.
+ */
+private val SEARCH_ICON = 27.dp
+private val TRANSFER_ICON = 30.5.dp
+
+/** How long typing pauses before the list follows the search field, so it does not change under every keystroke. */
+private const val SEARCH_DEBOUNCE_MILLIS = 250L
+
+/**
+ * How far the empty state of a search stands below the field. It stays near the field rather than
+ * in the middle of the page, so it is in sight above the keyboard.
+ */
+private val NO_MATCH_TOP = 48.dp
 
 /** What the history page shows below its top bar. */
 private enum class HistoryContent { LOADING, EMPTY, LIST }
@@ -109,7 +154,6 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val layoutDirection = LocalLayoutDirection.current
     val favorites = lists?.favorites.orEmpty()
-    val favoritesByKey = lists?.favoritesByKey.orEmpty()
     val recent = lists?.recent.orEmpty()
     val count = lists?.all?.size ?: 0
     val magnetic = remember(scope) { MagneticList(scope) }
@@ -121,14 +165,37 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
     // let go, so what is remembered once still settles on the theme's latest spring.
     val settle by rememberUpdatedState(MaterialTheme.motionScheme.defaultSpatialSpec<Rect>())
     val listDrag = remember(listState, favoriteDrag, historyItems) { ListDragLayout(listState, favoriteDrag, historyItems) }
-    // The count and the clear button are small parts of the bar, while what shows below it is the
-    // whole page.
+    // The count and the buttons that come and go are small parts of the bar, while what shows below
+    // it is the whole page.
     val barFade = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
     val barResize = MaterialTheme.motionScheme.fastSpatialSpec<IntSize>()
     val pageFade = MaterialTheme.motionScheme.slowEffectsSpec<Float>()
     val board = remember(favoriteDrag) { TileBoard(favoriteDrag) }
     val favoriting = rememberFavoriteRequester()
     val messages = rememberHistoryMessages(vm, snackbar)
+    val focusManager = LocalFocusManager.current
+
+    // The search lasts while the page does, and leaving the page closes it.
+    var searching by rememberSaveable { mutableStateOf(false) }
+    val query = rememberTextFieldState()
+    // What the list is cut to: the query once typing pauses, or nothing as soon as it is cleared.
+    var applied by remember { mutableStateOf(query.text.toString().trim()) }
+    LaunchedEffect(query) {
+        snapshotFlow { query.text.toString().trim() }.collectLatest {
+            if (it.isNotEmpty()) delay(SEARCH_DEBOUNCE_MILLIS)
+            applied = it
+        }
+    }
+    // Only opening the search takes the focus and opens the keyboard, not the field coming back
+    // into view or into a page made again.
+    var focusSearch by remember { mutableStateOf(false) }
+    val searchShown = searching && count > 0
+    // The entries the page lists: those the search matches while it has a query, else all of them.
+    // Favorites in their order, a shortcut or the count are about the whole history, so they are
+    // read from [lists] rather than from these.
+    val listed = remember(lists, applied, searchShown) {
+        if (searchShown && applied.isNotEmpty()) lists?.matching(applied) else lists
+    }
 
     // The swipes that took entries away wait on the undo session they joined, to fly back or go.
     LaunchedEffect(magnetic, vm) { magnetic.departures.follow(vm.undo) }
@@ -139,6 +206,32 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
 
     // Back leaves reordering before it leaves the page, as Done does; each move was kept as it was made.
     BackHandler(enabled = favoriteDrag.active) { favoriteDrag.finish(settle) }
+
+    fun openSearch() {
+        // A search lists only some of the favorites, which cannot be put in order among the others,
+        // so reordering ends with each move kept, as Done ends it.
+        if (favoriteDrag.active) favoriteDrag.finish(settle)
+        searching = true
+        focusSearch = true
+        // The field comes as the first item, so the list goes to it wherever it was scrolled to.
+        listState.requestScrollToItem(0)
+    }
+
+    fun closeSearch() {
+        searching = false
+        focusSearch = false
+        query.clearText()
+        applied = ""
+        focusManager.clearFocus()
+    }
+
+    BackHandler(enabled = searching) { closeSearch() }
+
+    // The search goes with the last entry, as its button does.
+    val empty = lists != null && count == 0
+    LaunchedEffect(empty) {
+        if (empty) closeSearch()
+    }
 
     // Gives the undo session that holds the entry deleted, which a swipe that took the entry away
     // waits on to fly it back.
@@ -188,13 +281,29 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
                     }
                 },
                 actions = {
-                    // The button's slot opens and closes as it fades, so the title beside it gains and
-                    // loses room smoothly; unclipped, as the favorites' buttons are.
-                    AnimatedVisibility(
-                        visible = recent.isNotEmpty(),
-                        enter = fadeIn(barFade) + expandHorizontally(barResize, expandFrom = Alignment.End, clip = false),
-                        exit = fadeOut(barFade) + shrinkHorizontally(barResize, shrinkTowards = Alignment.End, clip = false),
-                    ) {
+                    // Checked while the search field shows, which the same button closes again.
+                    BarAction(visible = count > 0, fade = barFade, resize = barResize) {
+                        IconToggleButton(
+                            checked = searchShown,
+                            onCheckedChange = { on ->
+                                haptics.toggle(on)
+                                if (on) openSearch() else closeSearch()
+                            },
+                            shapes = IconButtonDefaults.toggleableShapes(),
+                        ) {
+                            Icon(painterResource(R.drawable.ic_search), stringResource(R.string.search), Modifier.size(SEARCH_ICON))
+                        }
+                    }
+                    // Importing into an empty history is as useful as exporting a full one, so this
+                    // button always shows. Its menu opens from the box around it, which anchors the menu.
+                    Box {
+                        var transferMenu by remember { mutableStateOf(false) }
+                        IconButton(onClick = { haptics.tap(); transferMenu = true }, shapes = IconButtonDefaults.shapes()) {
+                            Icon(painterResource(R.drawable.ic_import_export), stringResource(R.string.history_transfer), Modifier.size(TRANSFER_ICON))
+                        }
+                        HistoryTransferMenu(vm, messages, expanded = transferMenu, onDismiss = { transferMenu = false })
+                    }
+                    BarAction(visible = recent.isNotEmpty(), fade = barFade, resize = barResize) {
                         IconButton(onClick = { haptics.tap(); vm.show(HistoryDialog.Clear) }, shapes = IconButtonDefaults.shapes()) {
                             Icon(painterResource(R.drawable.ic_delete_sweep), stringResource(R.string.history_clear))
                         }
@@ -219,21 +328,29 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
         ) { shown ->
             when (shown) {
                 HistoryContent.LOADING -> Box(Modifier.fillMaxSize())
-                HistoryContent.EMPTY -> EmptyHistory(Modifier.fillMaxSize().padding(padding))
+                HistoryContent.EMPTY -> EmptyState(
+                    icon = R.drawable.ic_history,
+                    title = stringResource(R.string.history_empty_title),
+                    body = stringResource(R.string.history_empty_body),
+                    modifier = Modifier.fillMaxSize().padding(padding),
+                )
                 HistoryContent.LIST -> BoxWithConstraints(Modifier.fillMaxSize()) {
                     val density = LocalDensity.current
-                    val groups = lists?.days.orEmpty()
+                    val groups = listed?.days.orEmpty()
+                    val shownFavorites = listed?.favorites.orEmpty()
                     val available = constraints.maxWidth - with(density) {
                         (padding.calculateStartPadding(layoutDirection) + padding.calculateEndPadding(layoutDirection) + 32.dp).roundToPx()
                     }
                     val section = rememberFavoritesSection(
-                        favorites = favorites,
+                        favorites = shownFavorites,
+                        // Every favorite's, so the tiles a search hides keep their widths measured.
                         names = lists?.favoriteNames.orEmpty(),
                         layout = layout,
                         folded = folded,
                         foldedRows = foldedRows,
                         tilesSuggested = tilesSuggested,
                         available = available,
+                        searching = searchShown,
                         session = favoriteDrag,
                     )
 
@@ -250,14 +367,19 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
                     ReorderAutoScroll(listState, favoriteDrag, padding.calculateBottomPadding())
                     FollowDropZone(listDrag.zone, favoriteDrag.zoneShown(listDrag)) { listDrag.landing }
 
-                    val hasFavorites = favorites.isNotEmpty()
-                    val pageItems = remember(historyItems, hasFavorites, section, groups) { historyItems.build(hasFavorites, section, groups) }
+                    val hasFavorites = shownFavorites.isNotEmpty()
+                    val pageItems = remember(historyItems, searchShown, hasFavorites, section, groups) {
+                        historyItems.build(searchShown, hasFavorites, section, groups)
+                    }
 
+                    // The keyboard the search field opens covers the navigation bar, so the last
+                    // entries can be scrolled above whichever of the two reaches higher.
+                    val keyboard = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
                     val listPadding = PaddingValues(
                         start = padding.calculateStartPadding(layoutDirection) + 16.dp,
                         end = padding.calculateEndPadding(layoutDirection) + 16.dp,
                         top = padding.calculateTopPadding(),
-                        bottom = padding.calculateBottomPadding() + 24.dp,
+                        bottom = maxOf(padding.calculateBottomPadding(), keyboard) + 24.dp,
                     )
                     LazyColumn(
                         state = listState,
@@ -275,6 +397,17 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
                     ) {
                         items(pageItems, key = { it.key }, contentType = { it.contentType }) { item ->
                             when (item) {
+                                HistoryItem.Search -> HistorySearchField(
+                                    query = query,
+                                    takeFocus = focusSearch,
+                                    onFocused = { focusSearch = false },
+                                    modifier = animateRow(itemsMove),
+                                )
+                                HistoryItem.NoMatch -> EmptyState(
+                                    icon = R.drawable.ic_search_off,
+                                    title = stringResource(R.string.history_no_match),
+                                    modifier = animateRow(itemsMove).fillParentMaxWidth().padding(top = NO_MATCH_TOP),
+                                )
                                 HistoryItem.FavoritesHeader -> FavoritesHeader(
                                     operations = magnetic.operations,
                                     foldable = section.foldable,
@@ -296,11 +429,12 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
                                     board = board,
                                     session = favoriteDrag,
                                     settleSpec = { settle },
-                                    favorites = favoritesByKey,
+                                    favorites = listed?.favoritesByKey.orEmpty(),
                                     namesOf = { lists?.namesOf(it) },
                                     inputs = section.tiles,
                                     arrangement = section.arrangement,
                                     rowsShown = section.rowsShown,
+                                    movable = section.movable,
                                     list = magnetic,
                                     actions = actions,
                                     // Folded tiles unfold for one picked up, and stay unfolded after.
@@ -314,6 +448,10 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
                                         item.day,
                                         item.entries.first().time,
                                         magnetic.operations,
+                                        // While searching, a day lists only its entries that
+                                        // match, so a button there could not tell whether it
+                                        // clears the day or only the matches shown.
+                                        clearable = !searchShown,
                                         onClear = { clearDay(item.entries) },
                                         animateRow(itemsMove),
                                     )
@@ -360,7 +498,7 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
 
     DamagedHistoryDialog(vm, show = lists != null, message = messages::show)
 
-    HistoryDialogs(vm, dialog, message = messages::show)
+    HistoryDialogs(vm, dialog, messages)
 
     // History stays open after a handoff, so returning to the app lands back on the list.
     showing?.let { entry ->
@@ -437,15 +575,13 @@ private fun FavoritesHeader(
     val effects = motion.fastEffectsSpec<Float>()
     val spatial = motion.fastSpatialSpec<Float>()
     val resize = motion.fastSpatialSpec<IntSize>()
-    val enter = fadeIn(effects) + scaleIn(spatial) + expandHorizontally(resize, expandFrom = Alignment.End, clip = false)
-    val exit = fadeOut(effects) + scaleOut(spatial) + shrinkHorizontally(resize, shrinkTowards = Alignment.End, clip = false)
     // Once the favorites stop folding, as when none would be hidden any more, the fold button leaves
     // still saying how many it hid last rather than how many it would hide now.
     val lastHidden = remember { intArrayOf(hidden) }
     if (foldable) SideEffect { lastHidden[0] = hidden }
     val hiddenShown = if (foldable) hidden else lastHidden[0]
     SectionHeader(stringResource(R.string.favorites_title), modifier) {
-        AnimatedVisibility(visible = foldable, enter = enter, exit = exit) {
+        HeaderButton(visible = foldable) {
             val turn by animateFloatAsState(
                 targetValue = if (folded) 0f else 180f,
                 animationSpec = spatial,
@@ -471,14 +607,14 @@ private fun FavoritesHeader(
                 )
             }
         }
-        AnimatedVisibility(visible = reorderable || reordering, enter = enter, exit = exit) {
+        HeaderButton(visible = reorderable || reordering) {
             SectionButton(operations, onReorder) {
                 AnimatedContent(
                     targetState = reordering,
                     transitionSpec = { crossfadeResizing(effects, resize) },
                     label = "favorites-reorder",
                 ) { isReordering ->
-                    Text(stringResource(if (isReordering) R.string.favorites_reorder_done else R.string.favorites_reorder))
+                    Text(stringResource(if (isReordering) R.string.done else R.string.favorites_reorder))
                 }
             }
         }
@@ -487,26 +623,69 @@ private fun FavoritesHeader(
 
 /**
  * A day's header, with a button that deletes the day's entries at once, as one undoable deletion,
- * while [operations] let its touch act.
+ * while [operations] let its touch act. The button shows while [clearable].
  */
 @Composable
-private fun DayHeader(day: LocalDate, sample: Long, operations: Operations, onClear: () -> Unit, modifier: Modifier = Modifier) {
+private fun DayHeader(
+    day: LocalDate,
+    sample: Long,
+    operations: Operations,
+    clearable: Boolean,
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val context = LocalContext.current
-    val today = LocalDate.now()
-    val label = when (day) {
-        today -> stringResource(R.string.history_today)
-        today.minusDays(1) -> stringResource(R.string.history_yesterday)
-        else -> {
-            var flags = DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_WEEKDAY
-            if (day.year != today.year) flags = flags or DateUtils.FORMAT_SHOW_YEAR
-            DateUtils.formatDateTime(context, sample, flags)
-        }
+    val label = when (HistoryDays.name(day)) {
+        DayName.TODAY -> stringResource(R.string.history_today)
+        DayName.YESTERDAY -> stringResource(R.string.history_yesterday)
+        DayName.DATE -> HistoryDays.date(context, sample, DateUtils.FORMAT_SHOW_WEEKDAY)
     }
     SectionHeader(label, modifier) {
-        SectionButton(operations, onClear) {
-            Text(stringResource(R.string.history_clear_day))
+        HeaderButton(visible = clearable) {
+            SectionButton(operations, onClear) {
+                Text(stringResource(R.string.history_clear_day))
+            }
         }
     }
+}
+
+/**
+ * A section header's button that comes and goes growing and fading in place while the buttons
+ * beside it slide aside, on the fast springs, as small parts of the page; unclipped, so its press
+ * shape is not cut off as it grows.
+ */
+@Composable
+private fun RowScope.HeaderButton(visible: Boolean, content: @Composable AnimatedVisibilityScope.() -> Unit) {
+    val motion = MaterialTheme.motionScheme
+    val effects = motion.fastEffectsSpec<Float>()
+    val spatial = motion.fastSpatialSpec<Float>()
+    val resize = motion.fastSpatialSpec<IntSize>()
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(effects) + scaleIn(spatial) + expandHorizontally(resize, expandFrom = Alignment.End, clip = false),
+        exit = fadeOut(effects) + scaleOut(spatial) + shrinkHorizontally(resize, shrinkTowards = Alignment.End, clip = false),
+        content = content,
+    )
+}
+
+/**
+ * A top bar action that comes and goes while [visible], its slot opening and closing on [resize] as
+ * it fades on [fade], so the title beside it gains and loses room smoothly; unclipped, as the
+ * favorites' buttons are.
+ */
+@Composable
+private fun RowScope.BarAction(
+    visible: Boolean,
+    fade: FiniteAnimationSpec<Float>,
+    resize: FiniteAnimationSpec<IntSize>,
+    content: @Composable AnimatedVisibilityScope.() -> Unit,
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(fade) + expandHorizontally(resize, expandFrom = Alignment.End, clip = false),
+        exit = fadeOut(fade) + shrinkHorizontally(resize, shrinkTowards = Alignment.End, clip = false),
+        content = content,
+    )
 }
 
 /**
@@ -525,8 +704,12 @@ private fun SectionButton(operations: Operations, onClick: () -> Unit, content: 
     )
 }
 
+/**
+ * What the page shows in place of entries: [icon] in a cookie, then [title] and, when there is one,
+ * [body], as the empty history and a search that matches nothing show it.
+ */
 @Composable
-private fun EmptyHistory(modifier: Modifier) {
+private fun EmptyState(@DrawableRes icon: Int, title: String, modifier: Modifier, body: String? = null) {
     Column(
         modifier = modifier.padding(horizontal = 32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -540,18 +723,54 @@ private fun EmptyHistory(modifier: Modifier) {
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                painterResource(R.drawable.ic_history),
+                painterResource(icon),
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSecondaryContainer,
                 modifier = Modifier.size(48.dp),
             )
         }
-        Text(stringResource(R.string.history_empty_title), style = MaterialTheme.typography.titleLarge)
-        Text(
-            stringResource(R.string.history_empty_body),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-        )
+        Text(title, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
+        if (body != null) {
+            Text(
+                body,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+        }
     }
+}
+
+/**
+ * The search field at the top of the list: Material's search bar input field on the search bar's
+ * container colour, with a button that clears [query] while it holds text. It takes the focus and
+ * opens the keyboard as it comes while [takeFocus], then says so through [onFocused]. The keyboard's
+ * search key only puts the keyboard away, since the list follows the query as it is typed.
+ */
+@Composable
+private fun HistorySearchField(query: TextFieldState, takeFocus: Boolean, onFocused: () -> Unit, modifier: Modifier = Modifier) {
+    val focus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    // The list below is what the field searches, so the field counts as expanded from the start and
+    // never opens a search bar's results of its own.
+    val bar = rememberSearchBarState(initialValue = SearchBarValue.Expanded)
+    val container = SearchBarDefaults.colors().containerColor
+    // The clear button's slot stays in the field, so the text never runs under the button as it comes.
+    val holdsText = updateTransition(query.text.isNotEmpty(), label = "search-clear")
+    LaunchedEffect(takeFocus) {
+        if (takeFocus) {
+            focus.requestFocus()
+            onFocused()
+        }
+    }
+    SearchBarDefaults.InputField(
+        textFieldState = query,
+        searchBarState = bar,
+        onSearch = { keyboard?.hide() },
+        modifier = modifier.fillMaxWidth().focusRequester(focus),
+        placeholder = { Text(stringResource(R.string.history_search_hint)) },
+        leadingIcon = { Icon(painterResource(R.drawable.ic_search), contentDescription = null) },
+        trailingIcon = { holdsText.ArrivingClearButton(query) },
+        colors = SearchBarDefaults.inputFieldColors(focusedContainerColor = container, unfocusedContainerColor = container),
+    )
 }

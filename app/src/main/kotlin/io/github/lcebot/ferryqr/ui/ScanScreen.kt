@@ -152,7 +152,9 @@ fun ScanScreen(vm: ScanViewModel, onOpenHistory: () -> Unit, onOpenGenerator: ()
     LaunchedEffect(vm) {
         vm.routes.collect { effect ->
             if (!vm.take(effect)) return@collect
-            if (Dispatcher.autoLaunch(activity, effect.routing)) activity.finish() else vm.show(effect)
+            val launched = Dispatcher.autoLaunch(activity, effect.routing)
+            vm.tried(effect, launched)
+            if (launched) activity.finish()
         }
     }
     // The sighting changes with nearly every frame while a code is in view; only the overlay that
@@ -371,6 +373,7 @@ fun ScanScreen(vm: ScanViewModel, onOpenHistory: () -> Unit, onOpenGenerator: ()
                 ResultSheet(
                     card = card,
                     closing = showing.closing,
+                    messages = vm.cardMessages,
                     // The scanner has done its part once another app took over.
                     onClosed = { reason -> if (reason == CloseReason.HANDOFF) activity.finish() else vm.resume() },
                 )

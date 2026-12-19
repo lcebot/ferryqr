@@ -101,7 +101,7 @@ fun ImageScanSheet(vm: ImageScanViewModel, onClose: () -> Unit) {
 
     val fade = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
     val resize = MaterialTheme.motionScheme.defaultSpatialSpec<IntSize>()
-    CardSheet(onClosed = { onClose() }) { onAction, onMessage, close ->
+    CardSheet(onClosed = { onClose() }, messages = vm.cardMessages) { onAction, onMessage, close ->
         AnimatedContent(
             targetState = shown,
             contentKey = { read ->

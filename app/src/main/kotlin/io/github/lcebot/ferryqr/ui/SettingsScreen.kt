@@ -4,6 +4,7 @@
 
 package io.github.lcebot.ferryqr.ui
 
+import android.icu.text.ListFormatter
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
@@ -15,9 +16,15 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Label
@@ -28,14 +35,21 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.SliderState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
@@ -54,7 +68,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpenFerry: () -> Unit) {
         item(key = "ferry") {
             SettingsSection(R.string.settings_ferry_title, first = true) { row { shape -> FerryEntry(onOpenFerry, shape) } }
         }
-        item(key = "history") { HistorySettings() }
+        item(key = "scan") { ScanSettings() }
         item(key = "favorites") { FavoriteSettings() }
         item(key = "display") { DisplaySettings() }
         item(key = "create") { CreateSettings() }
@@ -92,29 +106,117 @@ private fun FerryEntry(onOpen: () -> Unit, shape: Shape) {
     }
 }
 
-/** Which kinds of sensitive content are kept in history after a scan, one switch for each. */
+/**
+ * What follows a scan: whether the text of a code that no app opens and no ferry takes is copied,
+ * and which kinds of sensitive content are kept in history.
+ */
 @Composable
-private fun HistorySettings() {
+private fun ScanSettings() {
     val settings = rememberAppSettings()
     val haptics = rememberHaptics()
-    // Named for what the switches do, so on reads as kept.
-    SettingsSection(R.string.settings_keep_title, intro = R.string.settings_keep_intro) {
-        SensitiveKind.entries.forEach { kind ->
-            row { shape ->
-                val setting = remember(kind) { settings.keeps(kind) }
-                val keep by setting.flow.collectAsStateWithLifecycle()
-                SwitchItem(
-                    title = keptLabel(kind),
-                    checked = keep,
-                    shape = shape,
-                    onChange = { on ->
-                        haptics.toggle(on)
-                        setting.value = on
-                    },
-                )
-            }
+    val autoCopy by settings.autoCopy.flow.collectAsStateWithLifecycle()
+    SettingsSection(R.string.settings_scan_title) {
+        row { shape ->
+            SwitchItem(
+                title = R.string.auto_copy,
+                description = R.string.auto_copy_desc,
+                checked = autoCopy,
+                shape = shape,
+                onChange = { on ->
+                    haptics.toggle(on)
+                    settings.autoCopy.value = on
+                },
+            )
         }
+        row { shape -> KeepItem(shape) }
     }
+}
+
+/**
+ * Which kinds of sensitive content are kept in history after a scan: a row naming those kept, joined
+ * as the language joins a list, which opens the dialog that chooses them.
+ */
+@Composable
+private fun KeepItem(shape: Shape) {
+    val settings = rememberAppSettings()
+    val haptics = rememberHaptics()
+    var choosing by rememberSaveable { mutableStateOf(false) }
+    val kept = SensitiveKind.entries
+        .filter { settings.keeps(it).flow.collectAsStateWithLifecycle().value }
+        .map { stringResource(keptLabel(it)) }
+    val locale = LocalConfiguration.current.locales[0]
+    val summary = if (kept.isEmpty()) {
+        stringResource(R.string.settings_keep_none)
+    } else {
+        remember(locale, kept) { ListFormatter.getInstance(locale).format(kept) }
+    }
+    SegmentedListItem(
+        onClick = {
+            haptics.tap()
+            choosing = true
+        },
+        shapes = ListItemDefaults.shapes(shape = shape),
+        colors = segmentColors(),
+        contentPadding = SETTING_ROW_PADDING,
+        supportingContent = { Text(summary) },
+    ) {
+        Text(stringResource(R.string.settings_keep_title))
+    }
+    if (choosing) KeepDialog(onClose = { choosing = false })
+}
+
+/**
+ * Chooses the kinds of sensitive content kept in history, under the note that says what they may
+ * hold and that those checked are kept: a checkbox for each, which its whole row toggles, each
+ * change applied at once.
+ */
+@Composable
+private fun KeepDialog(onClose: () -> Unit) {
+    val settings = rememberAppSettings()
+    val haptics = rememberHaptics()
+    TonedAlertDialog(
+        onDismissRequest = onClose,
+        icon = R.drawable.ic_history,
+        title = { Text(stringResource(R.string.settings_keep_title)) },
+        text = {
+            // Scrolls where a large font makes the note and the kinds outgrow the dialog.
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(stringResource(R.string.settings_keep_intro), Modifier.padding(bottom = KEEP_NOTE_GAP))
+                SensitiveKind.entries.forEach { kind ->
+                    val setting = settings.keeps(kind)
+                    val keep by setting.flow.collectAsStateWithLifecycle()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = KEEP_ROW_HEIGHT)
+                            .clip(MaterialTheme.shapes.small)
+                            .toggleable(value = keep, role = Role.Checkbox) { on ->
+                                haptics.toggle(on)
+                                setting.value = on
+                            },
+                        horizontalArrangement = Arrangement.spacedBy(KEEP_LABEL_GAP),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(checked = keep, onCheckedChange = null)
+                        Text(
+                            stringResource(keptLabel(kind)),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    haptics.tap()
+                    onClose()
+                },
+                shapes = ButtonDefaults.shapes(),
+            ) { Text(stringResource(R.string.done)) }
+        },
+    )
 }
 
 /**
@@ -344,6 +446,14 @@ private fun CreateSettings() {
 private val VALUE_INDICATOR_PADDING = PaddingValues(horizontal = 10.dp, vertical = 12.dp)
 private val VALUE_INDICATOR_MIN_WIDTH = 28.dp
 private val VALUE_INDICATOR_MIN_HEIGHT = 32.dp
+
+/**
+ * The keep dialog's checkbox rows: the touch target's 48dp tall, the label 16dp from its checkbox as
+ * in a list item, and the first 16dp below the note, as a dialog's text keeps from what follows it.
+ */
+private val KEEP_ROW_HEIGHT = 48.dp
+private val KEEP_LABEL_GAP = 16.dp
+private val KEEP_NOTE_GAP = 16.dp
 
 @StringRes
 private fun keptLabel(kind: SensitiveKind): Int = when (kind) {

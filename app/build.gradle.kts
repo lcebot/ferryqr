@@ -130,4 +130,6 @@ dependencies {
     implementation(project(":wxcode"))
 
     testImplementation(libs.kotlin.test.junit)
+    // The platform's org.json is only stubbed in unit tests, so the history's JSON is tested on this one.
+    testImplementation(libs.json)
 }

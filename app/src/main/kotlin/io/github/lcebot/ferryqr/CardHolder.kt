@@ -10,12 +10,15 @@ import io.github.lcebot.ferryqr.openin.OpenInModule
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 
 /**
@@ -43,7 +46,10 @@ class CardHolder(
 
     private class Built(val request: Request, val basis: Basis, val card: ResultCard)
 
-    /** Guards [requests], [builtFor] and [_card] together, as [show] may be called off the main thread. */
+    /**
+     * Guards [requests], [builtFor], [_card] and [_messages] together, as [show] may be called off
+     * the main thread.
+     */
     private val lock = Any()
     private val requests = MutableStateFlow(Request(null))
 
@@ -57,6 +63,15 @@ class CardHolder(
      * when that is kept; without a source, it is null.
      */
     val card: StateFlow<ResultCard?> = _card.asStateFlow()
+
+    private val _messages = Channel<String>(Channel.BUFFERED)
+
+    /**
+     * Messages about the card for the source shown, for its sheet to show, each once, so a sheet
+     * made again never shows one a second time. Those not shown yet go with their source, so none
+     * of them shows on the card of the next.
+     */
+    val messages: Flow<String> = _messages.receiveAsFlow()
 
     init {
         scope.launch {
@@ -91,8 +106,10 @@ class CardHolder(
      */
     fun show(source: CardSource?, keep: Boolean = false) {
         synchronized(lock) {
-            if (source == requests.value.source) return
+            val shown = requests.value.source
+            if (source == shown) return
             requests.value = Request(source)
+            if (!sameScan(source, shown)) forgetMessages()
             builtFor = null
             if (source == null || !keep) _card.value = null
         }
@@ -102,10 +119,33 @@ class CardHolder(
     /** Shows [card], already built for [source] from [env], and builds it again only once that changes. */
     fun show(source: CardSource, card: ResultCard, env: FerryEnv) {
         synchronized(lock) {
+            if (!sameScan(source, requests.value.source)) forgetMessages()
             requests.value = Request(source)
             builtFor = Basis(env.ready, languages.value)
             _card.value = card
         }
         scope.launch { OpenInModule.refresh() }
+    }
+
+    /**
+     * Tells the sheet [message] about the card for [source], unless another source is shown by now,
+     * after the messages told before it.
+     */
+    fun tell(message: String, source: CardSource) {
+        synchronized(lock) {
+            if (source == requests.value.source) _messages.trySend(message)
+        }
+    }
+
+    /**
+     * Whether [next] is the card of the same scan as [shown], differing only in whether its app was
+     * tried, as a code routed while the scanner was not in front turns untried; what was told about
+     * that scan stays for it.
+     */
+    private fun sameScan(next: CardSource?, shown: CardSource?): Boolean =
+        next is CardSource.Read && shown is CardSource.Read && next.copy(tried = false) == shown.copy(tried = false)
+
+    private fun forgetMessages() {
+        while (_messages.tryReceive().isSuccess) Unit
     }
 }

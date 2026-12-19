@@ -47,14 +47,15 @@ internal class SavedDialog(
         val content = when (dialog) {
             is HistoryDialog.Rename -> dialog.entry.content
             is HistoryDialog.NameFavorite -> dialog.naming.content
-            HistoryDialog.Clear, HistoryDialog.SuggestTiles, null -> null
+            HistoryDialog.Clear, HistoryDialog.SuggestTiles, is HistoryDialog.Import, null -> null
         }
         saved[DIALOG_KEY] = when (dialog) {
             HistoryDialog.Clear -> CLEAR_DIALOG
             HistoryDialog.SuggestTiles -> SUGGEST_TILES_DIALOG
             is HistoryDialog.Rename -> RENAME_DIALOG
             is HistoryDialog.NameFavorite -> NAME_FAVORITE_DIALOG
-            null -> null
+            // The file read for an import stays in memory only, see [HistoryDialog.Import].
+            is HistoryDialog.Import, null -> null
         }
         saved[DIALOG_CONTENT_KEY] = content?.let { savedForm(it, settings) }
         saved[DIALOG_FORMAT_KEY] = content?.format

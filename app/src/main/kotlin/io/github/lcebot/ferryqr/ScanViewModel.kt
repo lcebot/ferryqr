@@ -90,12 +90,13 @@ data class Confirmation(
  * A code that may go straight to its app, which only an activity can start: the screen tries
  * [routing] on its way, and shows the card for [source] when no app takes the code, a source that is
  * tried when [routing] launches. [id] tells it from the codes routed before it, which the user may
- * have moved on from.
+ * have moved on from. [seenBefore] is when history last held the code before this scan, if it did.
  */
 class RouteEffect(
     val id: Long,
     val routing: Routing,
     val source: CardSource.Read,
+    val seenBefore: Long?,
 )
 
 /**
@@ -123,6 +124,9 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The card of the code [Phase.Showing] shows. */
     val card = cards.card
+
+    /** Messages about that card, for its sheet to show. */
+    val cardMessages = cards.messages
 
     /**
      * The confirmation on screen. Until it hands its code on, the phase stays [Phase.Scanning] and
@@ -344,10 +348,10 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
 
     /**
      * Takes the [content] of a code that was read, by the camera or in an image picked here, where it
-     * goes: it is kept in history at once, and gives, off the main thread, its routing and its card,
-     * which both ask the package manager. The routing is handed to the screen to try, and the card is
-     * kept for when no app takes the code. The card is built at once all the same, so it shows the
-     * moment the code goes nowhere.
+     * goes: it is kept in history at once, as a new scan, and gives, off the main thread, its routing
+     * and its card, which both ask the package manager. The routing is handed to the screen to try,
+     * and the card is kept for when no app takes the code. The card is built at once all the same, so
+     * it shows the moment the code goes nowhere.
      */
     private fun route(content: ReadContent, origin: Origin) {
         val id = ++lastRoute
@@ -355,7 +359,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         move(Phase.Routing)
         val app = getApplication<Application>()
         // Kept in history at once, so a scan leaving the scanner straight away is kept all the same.
-        history.record(content)
+        val seenBefore = history.record(content)
         viewModelScope.launch {
             // One env and one routing for both, so the way the code goes and the card shown if it goes
             // nowhere agree, and the apps are ranked and looked up once.
@@ -371,7 +375,10 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
             // The holder takes the card at once, though the sheet shows it only once the phase
             // turns, so the sheet has it from its first frame.
             cards.show(source, built, env)
-            val effect = RouteEffect(id, routing, source)
+            // Before the code is handed on, so the card's sheet tells of the copy first. Only text
+            // that no app takes is copied, so the copy holds up no app.
+            NewScans.copy(app, source, cards) { routing }
+            val effect = RouteEffect(id, routing, source, seenBefore)
             if (inFront) {
                 handed = effect
                 _routes.send(effect)
@@ -401,6 +408,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         val source = effect.source.copy(tried = false)
         if (effect.source.tried) cards.show(source)
         move(Phase.Showing(source))
+        NewScans.tellSeenBefore(getApplication(), cards, source, effect.seenBefore)
     }
 
     /**
@@ -428,9 +436,19 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         return isCurrent(effect)
     }
 
-    /** No app took the routed code, so its card shows, unless the scanner has moved on from it. */
-    fun show(effect: RouteEffect) {
-        if (isCurrent(effect)) move(Phase.Showing(effect.source))
+    /**
+     * The screen tried [effect]. Where it [launched] an app, the scan went straight on to it, so a
+     * code scanned before says so in a toast, as the scanner goes. Otherwise no app took the code,
+     * so its card shows, telling there that it was scanned before, unless the scanner has moved on
+     * from it.
+     */
+    fun tried(effect: RouteEffect, launched: Boolean) {
+        if (launched) {
+            NewScans.toastSeenBefore(getApplication(), effect.seenBefore)
+        } else if (isCurrent(effect)) {
+            move(Phase.Showing(effect.source))
+            NewScans.tellSeenBefore(getApplication(), cards, effect.source, effect.seenBefore)
+        }
     }
 
     /**

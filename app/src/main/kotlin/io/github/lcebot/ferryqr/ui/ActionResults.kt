@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -22,6 +23,8 @@ import io.github.lcebot.ferryqr.dispatch.ActionResult
 import io.github.lcebot.ferryqr.dispatch.CardAction
 import io.github.lcebot.ferryqr.dispatch.Launch
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 
 /** Why a card's sheet closed: another app took over after one of its actions, or it was dismissed. */
@@ -35,12 +38,14 @@ enum class CloseReason { HANDOFF, DISMISSED }
  *
  * [content] is given what runs one of the card's actions, once until the card is back in front,
  * what shows a message in the sheet and what closes it. Actions are followed by [ActionResults].
- * Once another app took over, or when closed from its content, the sheet closes as a [SheetCloser]
- * closes it, and [onClosed] follows with why it closed.
+ * [messages] about the card from outside it, as of a copy made as its code was scanned, show there
+ * too, one after another. Once another app took over, or when closed from its content, the sheet
+ * closes as a [SheetCloser] closes it, and [onClosed] follows with why it closed.
  */
 @Composable
 internal fun CardSheet(
     onClosed: (CloseReason) -> Unit,
+    messages: Flow<String> = emptyFlow(),
     content: @Composable (onAction: (CardAction) -> Unit, onMessage: (Int) -> Unit, onClose: () -> Unit) -> Unit,
 ) {
     val activity = LocalActivity.current ?: return
@@ -59,6 +64,9 @@ internal fun CardSheet(
         }
     }
     val onMessage: (Int) -> Unit = remember(results) { { message -> results.message(message) } }
+    // Each shows for its full time before the next, so a copy made as the code was scanned is told
+    // before what follows it about the same scan.
+    LaunchedEffect(messages, snackbar) { messages.collect { snackbar.showLatest(it) } }
     ModalSheet(closer, dismissal = CloseReason.DISMISSED) {
         Box(Modifier.fillMaxWidth()) {
             content(onAction, onMessage) { closer.close(CloseReason.DISMISSED) }

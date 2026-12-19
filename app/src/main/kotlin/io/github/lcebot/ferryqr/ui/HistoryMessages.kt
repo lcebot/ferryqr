@@ -17,8 +17,10 @@ import io.github.lcebot.ferryqr.HistoryViewModel
 import io.github.lcebot.ferryqr.R
 import io.github.lcebot.ferryqr.UndoState
 import io.github.lcebot.ferryqr.history.HistoryEntry
+import io.github.lcebot.ferryqr.history.HistoryImport
+import io.github.lcebot.ferryqr.history.ImportFile
 
-/** What the history page tells in its snackbar: a message, or the offer to undo deletions. */
+/** What the history page tells in its snackbar: a message, or the offer to undo deletions or an import. */
 @Stable
 internal class HistoryMessages(private val vm: HistoryViewModel) {
     /** A message for the snackbar; each is its own, so the same message shown twice shows again. */
@@ -43,14 +45,45 @@ internal class HistoryMessages(private val vm: HistoryViewModel) {
     }
 
     /**
-     * Shows the message waiting, or else the offer to undo while [undo] is active, until it is gone.
-     * Undoing calls [onUndo]; an offer closed otherwise lets the deletions go.
+     * Imports [file], merged in or with [replace] in its place, and the offer to undo the import
+     * takes the place of a message still to show, as deleting does.
      */
-    suspend fun present(snackbar: SnackbarHostState, context: Context, undo: UndoState, onUndo: () -> Unit) {
+    fun import(file: ImportFile.Ready, replace: Boolean) {
+        note = null
+        vm.import(file, replace)
+    }
+
+    /**
+     * Shows the message waiting, or else the offer to undo the import [imported] or the deletions
+     * while [undo] is active, until it is gone; the view model never offers both at once. Undoing
+     * calls [onUndo] first; an offer closed otherwise lets the chance to undo go.
+     */
+    suspend fun present(
+        snackbar: SnackbarHostState,
+        context: Context,
+        undo: UndoState,
+        imported: HistoryImport?,
+        onUndo: () -> Unit,
+    ) {
         val shown = note
         if (shown != null) {
             snackbar.showLatest(context.getString(shown.text))
             note = null
+            return
+        }
+        if (imported != null) {
+            val count = imported.count
+            val result = snackbar.showLatest(
+                message = context.resources.getQuantityString(R.plurals.history_imported, count, count),
+                actionLabel = context.getString(R.string.undo),
+                withDismissAction = true,
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                onUndo()
+                vm.undoImport()
+            } else {
+                vm.importDone()
+            }
             return
         }
         val count = (undo as? UndoState.Active ?: return).count
@@ -63,29 +96,32 @@ internal class HistoryMessages(private val vm: HistoryViewModel) {
             actionLabel = context.getString(R.string.undo),
             withDismissAction = true,
         )
-        if (result == SnackbarResult.ActionPerformed) onUndo() else vm.deletesDone()
+        if (result == SnackbarResult.ActionPerformed) {
+            onUndo()
+            vm.undoDeletes()
+        } else {
+            vm.deletesDone()
+        }
     }
 }
 
 /**
  * The messages of the history page, in [snackbar]. Only one snackbar shows at a time. The offer to
- * undo follows the view model's session, so each deletion replaces it with one counting every entry
- * since the chance to undo last passed, and a page composed again offers it again. A message takes
- * its place while it shows, and the offer comes back once the message has gone. The offer stays
- * until it is acted on or closed, as a snackbar with an action does; a newer offer or message
- * cancels the one showing.
+ * undo follows the view model, so each deletion replaces it with one counting every entry since the
+ * chance to undo last passed, an import replaces it with one for the import, and a page composed
+ * again offers it again. A message takes its place while it shows, and the offer comes back once
+ * the message has gone. The offer stays until it is acted on or closed, as a snackbar with an
+ * action does; a newer offer or message cancels the one showing.
  */
 @Composable
 internal fun rememberHistoryMessages(vm: HistoryViewModel, snackbar: SnackbarHostState): HistoryMessages {
     val context = LocalContext.current
     val haptics = rememberHaptics()
     val undo by vm.undo.collectAsStateWithLifecycle()
+    val imported by vm.imported.collectAsStateWithLifecycle()
     val messages = remember(vm) { HistoryMessages(vm) }
-    LaunchedEffect(messages, messages.waiting, undo) {
-        messages.present(snackbar, context, undo) {
-            haptics.tap()
-            vm.undoDeletes()
-        }
+    LaunchedEffect(messages, messages.waiting, undo, imported) {
+        messages.present(snackbar, context, undo, imported) { haptics.tap() }
     }
     return messages
 }

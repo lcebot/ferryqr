@@ -130,6 +130,9 @@ class AppSettings private constructor(context: Context) {
      */
     val cameraRefused = flag(settings, KEY_CAMERA_REFUSED)
 
+    /** Whether a new scan of text that no app opens copies it to the clipboard. */
+    val autoCopy = flag(settings, KEY_AUTO_COPY)
+
     private val keeps = ConcurrentHashMap<SensitiveKind, Setting<Boolean>>()
 
     /** Whether scans of [kind] go into history. */
@@ -193,6 +196,7 @@ class AppSettings private constructor(context: Context) {
         private const val KEY_FAVORITES_FOLDED = "favorites_folded"
         private const val KEY_TILES_SUGGESTED = "tiles_suggested"
         private const val KEY_CAMERA_REFUSED = "camera_refused"
+        private const val KEY_AUTO_COPY = "auto_copy"
         private const val CAMERA_FEED_KEY = "camera_feed:"
 
         /** How many rows folded favorites can show, and how many they show until set. */

@@ -53,16 +53,24 @@ import io.github.lcebot.ferryqr.generate.CodeDrawing
 import io.github.lcebot.ferryqr.generate.CodeType
 import io.github.lcebot.ferryqr.scan.MINI_PROGRAM_FORMAT
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.withContext
 
 /**
- * A result card in a sheet of its own, which shows what the card's actions report. [onClosed]
- * follows once the sheet has closed, dismissed or after another app took over. Once [closing], the
- * sheet slides away as when dismissed, for a close asked from outside it.
+ * A result card in a sheet of its own, which shows what the card's actions report, and [messages]
+ * about the card from outside it. [onClosed] follows once the sheet has closed, dismissed or after
+ * another app took over. Once [closing], the sheet slides away as when dismissed, for a close asked
+ * from outside it.
  */
 @Composable
-fun ResultSheet(card: ResultCard, closing: Boolean = false, onClosed: (CloseReason) -> Unit) {
-    CardSheet(onClosed = onClosed) { onAction, onMessage, onClose ->
+fun ResultSheet(
+    card: ResultCard,
+    closing: Boolean = false,
+    messages: Flow<String> = emptyFlow(),
+    onClosed: (CloseReason) -> Unit,
+) {
+    CardSheet(onClosed = onClosed, messages = messages) { onAction, onMessage, onClose ->
         if (closing) LaunchedEffect(Unit) { onClose() }
         ResultCardContent(
             card = card,

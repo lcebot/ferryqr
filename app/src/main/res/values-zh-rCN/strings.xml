@@ -60,6 +60,9 @@
     <string name="open_in_app">在%1$s中打开</string>
     <string name="scan_again_in_app">在%1$s中再次扫码</string>
     <string name="scan_again_prompt">请再次扫描</string>
+    <string name="scanned_before_today">于今天 %1$s 曾扫描过</string>
+    <string name="scanned_before_yesterday">于昨天 %1$s 曾扫描过</string>
+    <string name="scanned_before_on">于 %1$s %2$s 曾扫描过</string>
     <string name="ferried_to_app">传递到%1$s</string>
     <string name="open_app_scanner">打开%1$s扫一扫</string>
     <string name="pick_from_album_in_app">请在%1$s扫一扫中从相册选择这张图片。</string>
@@ -95,6 +98,7 @@
 
     <string name="back">返回</string>
     <string name="clear">清空</string>
+    <string name="clear_text">清除文字</string>
     <string name="cancel">取消</string>
     <string name="save">保存</string>
     <string name="delete">删除</string>
@@ -225,8 +229,12 @@
     <string name="settings_full_brightness_desc">放大二维码时将屏幕调到最亮，缩小后恢复。</string>
     <string name="settings_remember_format">记住上次使用的码制</string>
     <string name="settings_remember_format_desc">生成二维码时使用上次选择的码制。关闭时自动选择。</string>
+    <string name="settings_scan_title">扫描二维码</string>
+    <string name="auto_copy">自动复制二维码内容文本</string>
+    <string name="auto_copy_desc">二维码的内容不可被打开或 Ferry 时，自动复制到剪贴板。</string>
     <string name="settings_keep_title">保存到历史记录</string>
-    <string name="settings_keep_intro">以下内容可能含有敏感信息。开启的项目会在扫描后保存到历史记录。</string>
+    <string name="settings_keep_intro">以下内容可能含有敏感信息。勾选的项目会在扫描后保存到历史记录，不含敏感信息的二维码则始终保存。</string>
+    <string name="settings_keep_none">不保存</string>
     <string name="settings_favorite_layout">布局</string>
     <string name="favorite_layout_list">列表</string>
     <string name="favorite_layout_tiles">磁贴</string>
@@ -250,12 +258,29 @@
     <string name="history_cleared">已清空历史</string>
     <string name="history_damaged_title">部分历史记录无法读取</string>
     <string name="history_damaged_body">历史记录文件已损坏，可以读取的条目已保留。导出原文件后可自行恢复其余条目。</string>
-    <string name="history_damaged_export">导出</string>
     <string name="history_damaged_discard">舍弃</string>
     <string name="history_damaged_exported">已导出原历史记录文件</string>
     <string name="history_damaged_export_failed">无法导出历史记录文件</string>
+    <string name="history_transfer">导入和导出</string>
+    <string name="history_import_merge">合并</string>
+    <string name="history_import_replace">覆盖</string>
+    <string name="history_export">导出</string>
+    <string name="history_import">导入</string>
+    <string name="history_exported">已导出历史记录</string>
+    <string name="history_export_failed">无法导出历史记录</string>
+    <plurals name="history_imported">
+        <item quantity="other">已导入 %1$d 条记录</item>
+    </plurals>
+    <string name="history_import_failed">无法读取此文件</string>
+    <string name="history_import_empty">此文件中没有历史记录</string>
+    <string name="history_import_title">导入历史记录</string>
+    <plurals name="history_import_body">
+        <item quantity="other">此文件中有 %1$d 条记录。</item>
+    </plurals>
     <string name="history_empty_title">暂无历史记录</string>
     <string name="history_empty_body">扫描过的二维码仅保存在本地，可随时清空。</string>
+    <string name="history_search_hint">搜索历史记录</string>
+    <string name="history_no_match">未找到相关记录</string>
     <string name="history_deleted">记录已删除</string>
     <plurals name="history_deleted_count">
         <item quantity="other">已删除 %1$d 条记录</item>
@@ -273,7 +298,7 @@
     </plurals>
     <string name="favorites_show_less">收起</string>
     <string name="favorites_reorder">排序</string>
-    <string name="favorites_reorder_done">完成</string>
+    <string name="done">完成</string>
     <string name="favorite_move_up">上移</string>
     <string name="favorite_move_down">下移</string>
     <string name="favorite_move_top">移到最前</string>
@@ -303,7 +328,6 @@
     <string name="generate_title">生成二维码</string>
     <string name="generate_input">内容</string>
     <string name="generate_placeholder">输入或粘贴文字</string>
-    <string name="generate_clear">清除文字</string>
     <string name="generate_empty">输入内容后显示生成的二维码</string>
     <string name="generate_empty_unfit">无法使用所选码制</string>
     <string name="code_copy">复制图片</string>

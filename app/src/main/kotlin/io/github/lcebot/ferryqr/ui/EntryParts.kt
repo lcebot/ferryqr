@@ -447,8 +447,8 @@ private class PinnedPosition(private val placed: DropdownMenuPopupPositionProvid
     }
 }
 
-/** [note] explains why an item is disabled. */
-private class MenuEntry(
+/** An item of a menu in the grouped expressive style, which [MenuRow] draws; [note] explains why it is disabled. */
+internal class MenuEntry(
     @StringRes val label: Int,
     @DrawableRes val icon: Int,
     val enabled: Boolean = true,
@@ -457,7 +457,7 @@ private class MenuEntry(
 )
 
 @Composable
-private fun MenuRow(item: MenuEntry, shape: Shape, onDismiss: () -> Unit, destructive: Boolean = false) {
+internal fun MenuRow(item: MenuEntry, shape: Shape, onDismiss: () -> Unit, destructive: Boolean = false) {
     val colors = if (destructive) {
         MenuDefaults.itemColors(
             textColor = MaterialTheme.colorScheme.error,

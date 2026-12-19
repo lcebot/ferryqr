@@ -5,8 +5,10 @@ import android.util.AtomicFile
 import io.github.lcebot.ferryqr.AppSettings
 import io.github.lcebot.ferryqr.dispatch.ContentNames
 import io.github.lcebot.ferryqr.dispatch.ReadContent
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileNotFoundException
+import java.io.InputStream
 import java.io.OutputStream
 import java.security.MessageDigest
 import kotlinx.coroutines.CoroutineScope
@@ -23,11 +25,13 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONObject
 
 /** Entries other than favorites beyond this many are dropped, oldest first. */
 private const val MAX_ENTRIES = 500
+
+// Far above what a full history takes, so a large file picked by mistake is turned down before
+// it fills the memory.
+private const val MAX_IMPORT_BYTES = 16 shl 20
 
 /**
  * [favoritedAt] is when the entry became a favorite, or 0 while it is not one. [label] is a name the
@@ -47,9 +51,19 @@ data class HistoryEntry(
 ) {
     val favorite: Boolean get() = favoritedAt > 0L
 
+    /** What makes two entries the same code, see [historyKey]. */
+    val key: String get() = historyKey(text)
+
     /** What the entry holds, read once for every place that shows, names or opens it. */
     val content: ReadContent get() = ReadContent.of(text, format)
 }
+
+/**
+ * What makes content the same code in history, from its [text]: history keeps one entry per content,
+ * whatever format it was read in, so a code scanned again, or the same code found in an imported
+ * file, is the entry already there.
+ */
+internal fun historyKey(text: String): String = text
 
 /** Marks what is kept of an entry outside the app: its content itself, or only a digest of it. */
 private const val SAVED_TEXT = "text:"
@@ -88,7 +102,7 @@ fun savedForm(content: ReadContent, settings: AppSettings): String {
  * digest, so an entry of any other kind is passed over without hashing it.
  */
 private fun isSaved(entry: HistoryEntry, saved: String): Boolean = when {
-    saved.startsWith(SAVED_TEXT) -> entry.text == saved.removePrefix(SAVED_TEXT)
+    saved.startsWith(SAVED_TEXT) -> entry.key == saved.removePrefix(SAVED_TEXT)
     saved.startsWith(SAVED_DIGEST) ->
         entry.content.sensitiveKind != null && digestOf(entry.text) == saved.removePrefix(SAVED_DIGEST)
     else -> false
@@ -102,6 +116,24 @@ sealed interface FavoriteRequest {
     /** Nothing has changed yet: the content becomes a favorite once named, the name starting from [initialName]. */
     data class NeedsName(val initialName: String) : FavoriteRequest
 }
+
+/** A history file read for importing, which changes nothing until [HistoryStore.import] takes it in. */
+sealed interface ImportFile {
+    /** The file holds no history that can be read. */
+    data object Unreadable : ImportFile
+
+    /** The file is history, but holds no entry this history takes. */
+    data object Empty : ImportFile
+
+    /** The file holds [entries] this history takes, each content once, see [HistoryStore.readImport]. */
+    class Ready(val entries: List<HistoryEntry>) : ImportFile
+}
+
+/**
+ * An import done: [count] entries of the file are in the history it left, [after]; [before] is the
+ * history as it was until then.
+ */
+class HistoryImport(val before: List<HistoryEntry>, val after: List<HistoryEntry>, val count: Int)
 
 /**
  * Scan history kept in a single JSON file in app-private storage. Newest entries come first, and
@@ -187,6 +219,69 @@ class HistoryStore private constructor(private val context: Context) {
         }
     }
 
+    /** Writes the history to [out] once the file is read, in the form its file takes; false when that fails. */
+    suspend fun export(out: OutputStream): Boolean {
+        val all = entries.filterNotNull().first()
+        return withContext(Dispatchers.IO) { runCatching { out.write(HistoryJson.encode(all)) }.isSuccess }
+    }
+
+    /**
+     * Reads the history [input] holds for importing and closes it, which changes nothing yet.
+     * Entries other than favorites of a sensitive kind the settings do not keep are left out, as
+     * [record] leaves them out; telling which those are classifies every entry, so it runs off the
+     * main thread.
+     */
+    suspend fun readImport(input: InputStream): ImportFile {
+        val decoded = withContext(Dispatchers.IO) {
+            input.use { runCatching { readLimited(it)?.let(HistoryJson::decode) }.getOrNull() }
+        } ?: return ImportFile.Unreadable
+        val settings = AppSettings.of(context)
+        val taken = withContext(Dispatchers.Default) {
+            decoded.entries.filter { entry ->
+                val kind = if (entry.favorite) null else entry.content.sensitiveKind
+                kind == null || settings.keeps(kind).value
+            }
+        }
+        return if (taken.isEmpty()) ImportFile.Empty else ImportFile.Ready(taken)
+    }
+
+    private fun readLimited(input: InputStream): ByteArray? {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) return out.toByteArray()
+            out.write(buffer, 0, read)
+            if (out.size() > MAX_IMPORT_BYTES) return null
+        }
+    }
+
+    /**
+     * Takes in the entries of [file] once the history is read, merged into this one, see
+     * [mergeHistory], or with [replace] in its place, favorites and shortcuts included, in one change.
+     */
+    suspend fun import(file: ImportFile.Ready, replace: Boolean): HistoryImport {
+        entries.filterNotNull().first()
+        val taken = file.entries
+        val done = update<HistoryImport?>(
+            unread = null,
+            change = { entries -> if (replace) taken.sortedByDescending { it.time } else mergeHistory(entries, taken) },
+            effect = { old, new ->
+                // Entries the limits dropped at once were not taken in.
+                val kept = new.mapTo(HashSet()) { it.key }
+                HistoryImport(old, new, taken.count { it.key in kept })
+            },
+        )
+        // The history was read above, so the change applied at once and what it replaced is known.
+        return checkNotNull(done)
+    }
+
+    /**
+     * Puts back the history [done] replaced, while the history is still the one it left; a change
+     * made since would be lost otherwise, so then nothing changes.
+     */
+    fun undo(done: HistoryImport) = update { entries -> if (entries === done.after) done.before else entries }
+
     /**
      * The entry kept as [saved], a [savedForm], once the file is read, so a shortcut opened at
      * launch, or saved state brought back, still finds its entry. The search runs off the main
@@ -214,23 +309,33 @@ class HistoryStore private constructor(private val context: Context) {
      * alone as the rest of the history changes.
      */
     fun entryOf(text: String): Flow<HistoryEntry?> =
-        entries.filterNotNull().map { all -> all.find { it.text == text } }.distinctUntilChanged()
+        entries.filterNotNull().map { all -> all.find { it.key == historyKey(text) } }.distinctUntilChanged()
 
     /**
      * Records [content], read from a code that was shown or handed on, the one way scans enter
      * history. Sensitive content is left out where the settings say so; an entry it already has
      * stays as it was, and favoriting such content still keeps it, as the user asked for that.
+     *
+     * Returns when the same code, see [HistoryEntry.key], was last scanned before, favorites
+     * included, or null when the history did not hold it: null too for content left out, and while
+     * the file is still being read, when that is not known yet.
      */
-    fun record(content: ReadContent) {
+    fun record(content: ReadContent): Long? {
         val kind = content.sensitiveKind
-        if (kind != null && !AppSettings.of(context).keeps(kind).value) return
-        addEntry(content.text, content.format)
+        if (kind != null && !AppSettings.of(context).keeps(kind).value) return null
+        return addEntry(content.text, content.format)
     }
 
-    private fun addEntry(text: String, format: String) = update { entries ->
-        val now = System.currentTimeMillis()
-        val entry = entries.find { it.text == text }?.copy(format = format, time = now) ?: HistoryEntry(text, format, now)
-        listOf(entry) + entries.filter { it.text != text }
+    private fun addEntry(text: String, format: String): Long? {
+        val scanned = HistoryEntry(text, format, System.currentTimeMillis())
+        return update(
+            unread = null,
+            change = { entries ->
+                val entry = entries.find { it.key == scanned.key }?.copy(format = format, time = scanned.time) ?: scanned
+                listOf(entry) + entries.filter { it.key != scanned.key }
+            },
+            effect = { before, _ -> before.find { it.key == scanned.key }?.time },
+        )
     }
 
     /**
@@ -252,7 +357,7 @@ class HistoryStore private constructor(private val context: Context) {
 
     /** The names [content] goes by, with the name the user gave its entry, if any. */
     fun namesOf(content: ReadContent): ContentNames =
-        content.names(context, _entries.value?.find { it.text == content.text }?.label)
+        content.names(context, _entries.value?.find { it.key == historyKey(content.text) }?.label)
 
     /**
      * Makes the content a favorite under [name], which [requestFavorite] asked for; a blank one
@@ -267,8 +372,9 @@ class HistoryStore private constructor(private val context: Context) {
      */
     private fun setFavorite(content: ReadContent, favorite: Boolean, label: String? = null) = update { entries ->
         val text = content.text
+        val key = historyKey(text)
         val now = System.currentTimeMillis()
-        val old = entries.find { it.text == text }
+        val old = entries.find { it.key == key }
         // A new favorite goes to the top, above whatever order the user gave the others.
         val top = (entries.filter { it.favorite }.minOfOrNull { it.favoriteRank } ?: 0) - 1
         val name = label?.let { ownLabel(content, it) }
@@ -278,7 +384,7 @@ class HistoryStore private constructor(private val context: Context) {
             old == null || old.favorite == favorite -> entries
             else -> entries.map {
                 when {
-                    it.text != text -> it
+                    it.key != key -> it
                     favorite -> it.copy(favoritedAt = now, favoriteRank = top, label = if (label != null) name else it.label)
                     else -> it.copy(favoritedAt = 0L, shortcut = false, favoriteRank = 0)
                 }
@@ -288,31 +394,32 @@ class HistoryStore private constructor(private val context: Context) {
 
     /** Puts the favorites in the order of [texts], the favorites' contents; any left out keep their place after them. */
     fun setFavoriteOrder(texts: List<String>) = update { entries ->
-        val ranks = texts.withIndex().associate { (index, text) -> text to index }
-        entries.map { entry -> ranks[entry.text]?.takeIf { entry.favorite }?.let { entry.copy(favoriteRank = it) } ?: entry }
+        val ranks = texts.withIndex().associate { (index, text) -> historyKey(text) to index }
+        entries.map { entry -> ranks[entry.key]?.takeIf { entry.favorite }?.let { entry.copy(favoriteRank = it) } ?: entry }
     }
 
     /** Moves the favorite with [text] to the top of the favorites. */
     fun moveFavoriteToTop(text: String) = moveFavorite(text) { 0 }
 
     private fun moveFavorite(text: String, to: (Int) -> Int) = update { entries ->
-        val order = favoritesOf(entries).map { it.text }.toMutableList()
-        val from = order.indexOf(text)
+        val order = favoritesOf(entries).map { it.key }.toMutableList()
+        val key = historyKey(text)
+        val from = order.indexOf(key)
         if (from < 0) return@update entries
         order.removeAt(from)
-        order.add(to(from).coerceIn(0, order.size), text)
+        order.add(to(from).coerceIn(0, order.size), key)
         val ranks = order.withIndex().associate { (rank, value) -> value to rank }
-        entries.map { entry -> ranks[entry.text]?.let { entry.copy(favoriteRank = it) } ?: entry }
+        entries.map { entry -> ranks[entry.key]?.let { entry.copy(favoriteRank = it) } ?: entry }
     }
 
     /** Only favorites become shortcuts, and no more than [FavoriteShortcuts.MAX] of them, see [withinLimits]. */
     fun setShortcut(text: String, shortcut: Boolean) = update { entries ->
-        entries.map { if (it.text == text && it.favorite) it.copy(shortcut = shortcut) else it }
+        entries.map { if (it.key == historyKey(text) && it.favorite) it.copy(shortcut = shortcut) else it }
     }
 
     /** A [label] that is no name of the user's own, see [ownLabel], removes the name. */
     fun rename(text: String, label: String) = update { entries ->
-        entries.map { if (it.text == text) it.copy(label = ownLabel(it.content, label)) else it }
+        entries.map { if (it.key == historyKey(text)) it.copy(label = ownLabel(it.content, label)) else it }
     }
 
     /**
@@ -329,11 +436,11 @@ class HistoryStore private constructor(private val context: Context) {
      * deleted another way meanwhile, is not among them.
      */
     fun delete(deleted: Collection<HistoryEntry>): List<HistoryEntry> {
-        val texts = deleted.mapTo(HashSet()) { it.text }
+        val keys = deleted.mapTo(HashSet()) { it.key }
         return update(
             unread = emptyList(),
-            change = { entries -> entries.filterNot { it.text in texts } },
-            effect = { before, _ -> before.filter { it.text in texts } },
+            change = { entries -> entries.filterNot { it.key in keys } },
+            effect = { before, _ -> before.filter { it.key in keys } },
         )
     }
 
@@ -342,19 +449,19 @@ class HistoryStore private constructor(private val context: Context) {
      * and returns those it put back, in the order of [deleted], each content once.
      */
     fun restore(deleted: List<HistoryEntry>): List<HistoryEntry> {
-        val distinct = deleted.distinctBy { it.text }
+        val distinct = deleted.distinctBy { it.key }
         return update(
             unread = emptyList(),
             change = { entries ->
-                val present = entries.mapTo(HashSet()) { it.text }
-                (entries + distinct.filter { it.text !in present }).sortedByDescending { it.time }
+                val present = entries.mapTo(HashSet()) { it.key }
+                (entries + distinct.filter { it.key !in present }).sortedByDescending { it.time }
             },
             // Compared with what the change leaves after the size limit, which can drop an old entry
             // put back at once.
             effect = { before, after ->
-                val was = before.mapTo(HashSet()) { it.text }
-                val now = after.mapTo(HashSet()) { it.text }
-                distinct.filter { it.text !in was && it.text in now }
+                val was = before.mapTo(HashSet()) { it.key }
+                val now = after.mapTo(HashSet()) { it.key }
+                distinct.filter { it.key !in was && it.key in now }
             },
         )
     }
@@ -403,10 +510,10 @@ class HistoryStore private constructor(private val context: Context) {
         val limited = if (dropped.isEmpty()) after else after.filterNot { it in dropped }
         val shortcuts = favoritesOf(limited).filter { it.shortcut }
         if (shortcuts.size <= FavoriteShortcuts.MAX) return limited
-        val had = before.filter { it.shortcut }.mapTo(HashSet()) { it.text }
-        val (stayed, brought) = shortcuts.partition { it.text in had }
-        val kept = (stayed + brought).take(FavoriteShortcuts.MAX).mapTo(HashSet()) { it.text }
-        return limited.map { if (it.shortcut && it.text !in kept) it.copy(shortcut = false) else it }
+        val had = before.filter { it.shortcut }.mapTo(HashSet()) { it.key }
+        val (stayed, brought) = shortcuts.partition { it.key in had }
+        val kept = (stayed + brought).take(FavoriteShortcuts.MAX).mapTo(HashSet()) { it.key }
+        return limited.map { if (it.shortcut && it.key !in kept) it.copy(shortcut = false) else it }
     }
 
     /** What reading the file came to: the entries it could read, and whether saving may write over it. */
@@ -427,37 +534,10 @@ class HistoryStore private constructor(private val context: Context) {
             if (e is FileNotFoundException && !file.baseFile.exists()) return FileRead(emptyList())
             return FileRead(emptyList(), writable = setAside { file.baseFile.copyTo(unreadable) })
         }
-        var whole = true
-        val entries = try {
-            val array = JSONArray(String(bytes, Charsets.UTF_8))
-            (0 until array.length()).mapNotNull { i ->
-                try {
-                    val o = array.getJSONObject(i)
-                    HistoryEntry(
-                        text = o.getString("text"),
-                        format = o.optString("format"),
-                        time = o.getLong("time"),
-                        favoritedAt = o.optLong("favoritedAt"),
-                        label = o.optString("label").ifEmpty { null },
-                        // A shortcut may be marked by the time it was made one, which reads the same.
-                        shortcut = o.optBoolean("shortcut") || o.optLong("shortcutAt") > 0L,
-                        favoriteRank = o.optInt("favoriteRank"),
-                    )
-                } catch (e: Exception) {
-                    whole = false
-                    null
-                }
-            }
-                // Content is kept once, which the page keys its rows by, so a file holding some twice
-                // keeps the first, the newest, rather than leaving the page unable to show it.
-                .distinctBy { it.text }
-        } catch (e: Exception) {
-            whole = false
-            emptyList()
-        }
+        val decoded = HistoryJson.decode(bytes)
         // Without the copy the file is still read as far as it can be; only exporting it is lost.
-        if (!whole) setAside { unreadable.writeBytes(bytes) }
-        return FileRead(entries)
+        if (decoded?.whole != true) setAside { unreadable.writeBytes(bytes) }
+        return FileRead(decoded?.entries.orEmpty())
     }
 
     /**
@@ -477,22 +557,13 @@ class HistoryStore private constructor(private val context: Context) {
     }
 
     private fun save(entries: List<HistoryEntry>) {
-        val array = JSONArray()
-        entries.forEach {
-            val o = JSONObject().put("text", it.text).put("format", it.format).put("time", it.time)
-            if (it.favorite) o.put("favoritedAt", it.favoritedAt)
-            if (it.shortcut) o.put("shortcut", true)
-            if (it.favorite && it.favoriteRank != 0) o.put("favoriteRank", it.favoriteRank)
-            it.label?.let { label -> o.put("label", label) }
-            array.put(o)
-        }
         val stream = try {
             file.startWrite()
         } catch (e: Exception) {
             return
         }
         try {
-            stream.write(array.toString().toByteArray(Charsets.UTF_8))
+            stream.write(HistoryJson.encode(entries))
             file.finishWrite(stream)
         } catch (e: Exception) {
             file.failWrite(stream)

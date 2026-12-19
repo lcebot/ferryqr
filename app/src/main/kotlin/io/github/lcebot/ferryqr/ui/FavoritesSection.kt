@@ -22,10 +22,10 @@ private const val SUGGEST_TILES_AT = 6
  * says. They show in [layout], as rows of the list or as tiles; they fold when [foldable], and
  * folded while [folded], to the first rows, hiding [hiddenCount] of them. The list shows [rows],
  * the favorites' rows in the order shown, and the tiles are laid out from [tiles] as [arrangement]
- * with [rowsShown] of their rows in view. Both show the favorites' contents in [order]. Only the
- * list has a mode for moving them, [reorderable] with more than one favorite and [reordering] while
- * it is on, since tiles are dragged straight away. [suggestTiles] says the moment has come to
- * suggest tiles.
+ * with [rowsShown] of their rows in view. Both show the favorites' contents in [order]. They can be
+ * picked up and moved only while [movable]. Only the list has a mode for moving them, [reorderable]
+ * with more than one favorite and [reordering] while it is on, since tiles are dragged straight
+ * away. [suggestTiles] says the moment has come to suggest tiles.
  */
 internal class FavoritesSection(
     val layout: FavoriteLayout,
@@ -37,6 +37,7 @@ internal class FavoritesSection(
     val arrangement: TileArrangement,
     val rowsShown: Int,
     val order: List<String>,
+    val movable: Boolean,
     val reorderable: Boolean,
     val reordering: Boolean,
     val suggestTiles: Boolean,
@@ -45,11 +46,14 @@ internal class FavoritesSection(
 }
 
 /**
- * The favorites section for [favorites], shown by the [names] they go by, in [layout], [folded]
- * or not to [foldedRows], in a page [available] pixels wide inside its margins. [tilesSuggested]
- * says whether tiles were suggested already. It is built again only when one of these changes, or
- * the order [session] moves the favorites into while one is moved, and once composed it hands the
- * order it shows to [session].
+ * The favorites section for [favorites], shown by the [names] they go by, which may name more
+ * favorites than are shown, in [layout], [folded] or not to [foldedRows], in a page [available]
+ * pixels wide inside its margins. [tilesSuggested] says whether tiles were suggested already.
+ * While [searching], [favorites] are only those the search matches, so they show unfolded, and
+ * they stay where they are: an order moved among some of the favorites says nothing of where the
+ * others go. Nor are tiles suggested for a part of the favorites. It is built again only when one
+ * of these changes, or the order [session] moves the favorites into while one is moved, and once
+ * composed it hands the order it shows to [session].
  */
 @Composable
 internal fun rememberFavoritesSection(
@@ -60,6 +64,7 @@ internal fun rememberFavoritesSection(
     foldedRows: Int,
     tilesSuggested: Boolean,
     available: Int,
+    searching: Boolean,
     session: FavoriteDragSession,
 ): FavoritesSection {
     val density = LocalDensity.current
@@ -73,7 +78,7 @@ internal fun rememberFavoritesSection(
     val moved = if (session.engaged) session.order.toList() else null
     val reordering = session.active
     val section = remember(
-        favorites, layout, folded, foldedRows, tilesSuggested, widths, available, gap, column, moved, reordering,
+        favorites, layout, folded, foldedRows, tilesSuggested, widths, available, gap, column, moved, reordering, searching,
     ) {
         val current = favorites.map { it.text }
         // What the history changed while a favorite is moved is merged in here rather than once the
@@ -84,7 +89,7 @@ internal fun rememberFavoritesSection(
             val columns = if (layout == FavoriteLayout.GRID) gridColumns(available, gap, column) else null
             val tiles = TileInputs(order, widths, available, gap, columns)
             val arrangement = tiles.arrange()
-            val foldable = arrangement.rows > foldedRows
+            val foldable = !searching && arrangement.rows > foldedRows
             FavoritesSection(
                 layout = layout,
                 foldable = foldable,
@@ -95,13 +100,14 @@ internal fun rememberFavoritesSection(
                 arrangement = arrangement,
                 rowsShown = if (foldable && folded) foldedRows else arrangement.rows,
                 order = order,
+                movable = !searching,
                 reorderable = false,
                 reordering = false,
                 suggestTiles = false,
             )
         } else {
             // Folded, the favorites show their first few rows, which in the list are favorites.
-            val foldable = favorites.size > foldedRows && !reordering
+            val foldable = !searching && favorites.size > foldedRows && !reordering
             val ordered = if (moved == null) {
                 favorites
             } else {
@@ -111,7 +117,7 @@ internal fun rememberFavoritesSection(
             // Tiles fit as many favorites in a row as their names allow; once there are enough
             // favorites that tiles would at least halve their rows, history suggests them, once.
             // The tiles are arranged for that only while the suggestion can still be made.
-            val suggestible = !tilesSuggested && !reordering && favorites.size >= SUGGEST_TILES_AT
+            val suggestible = !searching && !tilesSuggested && !reordering && favorites.size >= SUGGEST_TILES_AT
             val worthTiles = suggestible &&
                 arrangeTiles(current, { widths[it] ?: 0 }, available, gap, null).rows * 2 <= favorites.size
             FavoritesSection(
@@ -124,7 +130,8 @@ internal fun rememberFavoritesSection(
                 arrangement = TileInputs.NONE.arrange(),
                 rowsShown = 0,
                 order = order,
-                reorderable = favorites.size > 1,
+                movable = !searching,
+                reorderable = !searching && favorites.size > 1,
                 reordering = reordering,
                 suggestTiles = worthTiles,
             )

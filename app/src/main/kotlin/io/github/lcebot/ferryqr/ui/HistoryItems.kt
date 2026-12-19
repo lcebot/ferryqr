@@ -23,6 +23,12 @@ private const val ROW_TYPE = "row"
  * between the favorites and a day stays the same composition and changes its look on its own motion.
  */
 internal sealed class HistoryItem(val key: Any, val contentType: Any) {
+    /** The search field, first of the items while searching. */
+    data object Search : HistoryItem("search", "search")
+
+    /** What shows below the search field when it matches no entry. */
+    data object NoMatch : HistoryItem("search:none", "search-none")
+
     data object FavoritesHeader : HistoryItem(FAVORITES_HEADER_KEY, "favorites-header")
 
     data object Tiles : HistoryItem(TILES_KEY, "favorites-tiles")
@@ -64,12 +70,21 @@ internal class HistoryItems(private val listState: LazyListState) {
     fun rowKey(text: String): Any = keys[text] ?: keyOf(text, generations[text] ?: 0)
 
     /**
-     * The items for [section] and the other entries by [days]; the favorites show only when
-     * [hasFavorites]. Built when one of these changes, never on a frame of its own, and only then
-     * does it read where the rows were last laid out.
+     * The items for [section] and the other entries by [days], under the search field while
+     * [searching]; the favorites show only when [hasFavorites]. Built when one of these changes,
+     * never on a frame of its own, and only then does it read where the rows were last laid out.
      */
-    fun build(hasFavorites: Boolean, section: FavoritesSection, days: Map<LocalDate, List<HistoryEntry>>): List<HistoryItem> {
+    fun build(
+        searching: Boolean,
+        hasFavorites: Boolean,
+        section: FavoritesSection,
+        days: Map<LocalDate, List<HistoryEntry>>,
+    ): List<HistoryItem> {
         val slots = ArrayList<Any>()
+        if (searching) {
+            slots += HistoryItem.Search
+            if (!hasFavorites && days.isEmpty()) slots += HistoryItem.NoMatch
+        }
         if (hasFavorites) {
             slots += HistoryItem.FavoritesHeader
             if (section.tiled) {

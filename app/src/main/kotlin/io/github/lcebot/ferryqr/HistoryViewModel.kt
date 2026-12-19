@@ -10,11 +10,14 @@ import io.github.lcebot.ferryqr.dispatch.ContentNames
 import io.github.lcebot.ferryqr.dispatch.Origin
 import io.github.lcebot.ferryqr.dispatch.ReadContent
 import io.github.lcebot.ferryqr.dispatch.ResultCard
+import io.github.lcebot.ferryqr.history.HistoryDays
 import io.github.lcebot.ferryqr.history.HistoryEntry
+import io.github.lcebot.ferryqr.history.HistoryImport
 import io.github.lcebot.ferryqr.history.HistoryStore
+import io.github.lcebot.ferryqr.history.ImportFile
 import io.github.lcebot.ferryqr.history.savedForm
+import java.io.InputStream
 import java.io.OutputStream
-import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.Dispatchers
@@ -38,19 +41,25 @@ class HistoryLists private constructor(
 ) {
     val favorites: List<HistoryEntry> = HistoryStore.favoritesOf(all)
     val recent: List<HistoryEntry> = all.filterNot { it.favorite }
-    val favoritesByKey: Map<String, HistoryEntry> = favorites.associateBy { it.text }
+    val favoritesByKey: Map<String, HistoryEntry> = favorites.associateBy { it.key }
 
     /** The names of the favorites, in their order, which the tiles' widths are measured from. */
-    val favoriteNames: List<ContentNames> = favorites.map { names.getValue(it.text) }
+    val favoriteNames: List<ContentNames> = favorites.map { names.getValue(it.key) }
 
     /** The other entries by the day they were scanned on, newest first, in the time zone of the phone. */
     val days: Map<LocalDate, List<HistoryEntry>> = ZoneId.systemDefault().let { zone ->
-        recent.groupBy { Instant.ofEpochMilli(it.time).atZone(zone).toLocalDate() }
+        recent.groupBy { HistoryDays.of(it.time, zone) }
     }
 
     /** The names [entry] is shown by, or null for an entry these lists do not hold as it is, such as one deleted. */
     fun namesOf(entry: HistoryEntry): ContentNames? =
-        names[entry.text]?.takeIf { it.content.format == entry.format && it.label == entry.label }
+        names[entry.key]?.takeIf { it.content.format == entry.format && it.label == entry.label }
+
+    /**
+     * These lists cut to the entries [query] matches, as [ContentNames.matches] tells, by the names
+     * these lists made already, so a search names nothing again.
+     */
+    fun matching(query: String): HistoryLists = HistoryLists(all.filter { names.getValue(it.key).matches(query) }, names)
 
     companion object {
         /**
@@ -60,7 +69,7 @@ class HistoryLists private constructor(
         fun ifNamed(context: Context, entries: List<HistoryEntry>): HistoryLists? {
             val names = HashMap<String, ContentNames>(entries.size)
             for (entry in entries) {
-                names[entry.text] = ReadContent.knownNames(context, entry.text, entry.format, entry.label) ?: return null
+                names[entry.key] = ReadContent.knownNames(context, entry.text, entry.format, entry.label) ?: return null
             }
             return HistoryLists(entries, names)
         }
@@ -75,7 +84,7 @@ class HistoryLists private constructor(
             val names = HashMap<String, ContentNames>(entries.size)
             for (entry in entries) {
                 currentCoroutineContext().ensureActive()
-                names[entry.text] = entry.content.names(context, entry.label)
+                names[entry.key] = entry.content.names(context, entry.label)
             }
             return HistoryLists(entries, names)
         }
@@ -108,6 +117,13 @@ private const val SHOWING_KEY = "showing"
  */
 sealed interface HistoryDialog {
     data object Clear : HistoryDialog
+
+    /**
+     * Asks how to import [file], read already, which waits here meanwhile. It is not kept in saved
+     * state, so after the process is let go this dialog does not come back, and the file is picked
+     * again.
+     */
+    class Import(val file: ImportFile.Ready) : HistoryDialog
 
     /** Suggests tiles, which history does once, when enough favorites would fill fewer rows as tiles. */
     data object SuggestTiles : HistoryDialog
@@ -175,6 +191,16 @@ class HistoryViewModel(app: Application, private val saved: SavedStateHandle) : 
      */
     val undo: StateFlow<UndoState> = _undo.asStateFlow()
 
+    private val _imported = MutableStateFlow<HistoryImport?>(null)
+
+    /**
+     * The last import while one undo can still put back the history it changed. Undoing deletions
+     * and undoing an import are never offered together: an import ends the chance to undo the
+     * deletions before it, and any later change to the history ends the chance to undo an import,
+     * since undoing it would lose that change.
+     */
+    val imported: StateFlow<HistoryImport?> = _imported.asStateFlow()
+
     /** Whether a history file that could not be read in full waits to be exported or let go. */
     val damaged: StateFlow<Boolean> = store.damaged
 
@@ -183,6 +209,9 @@ class HistoryViewModel(app: Application, private val saved: SavedStateHandle) : 
         // kept. Those about content wait for the history to be read and stay closed when the
         // content is gone by then, or when the page has opened or closed one meanwhile.
         viewModelScope.launch { keptDialog.restore(::show) }
+        viewModelScope.launch {
+            store.entries.collect { entries -> if (_imported.value?.let { entries !== it.after } == true) _imported.value = null }
+        }
         saved.get<String>(SHOWING_KEY)?.let { kept ->
             viewModelScope.launch {
                 val entry = store.findSaved(kept)
@@ -196,6 +225,37 @@ class HistoryViewModel(app: Application, private val saved: SavedStateHandle) : 
 
     fun forgetDamaged() = store.forgetDamaged()
 
+    /** Writes the history to [out]; false when that fails. */
+    suspend fun export(out: OutputStream): Boolean = store.export(out)
+
+    /** Reads the history [input] holds for importing and closes it, which changes nothing yet. */
+    suspend fun readImport(input: InputStream): ImportFile = store.readImport(input)
+
+    /**
+     * Closes the dialog that asked how to import [file] and imports it, merged in or with [replace]
+     * in its place, which [imported] then offers to undo.
+     */
+    fun import(file: ImportFile.Ready, replace: Boolean) {
+        show(null)
+        viewModelScope.launch {
+            val done = store.import(file, replace)
+            deletesDone()
+            _imported.value = done
+        }
+    }
+
+    /** Puts back the history as it was before the last import. */
+    fun undoImport() {
+        val done = _imported.value ?: return
+        _imported.value = null
+        store.undo(done)
+    }
+
+    /** The chance to undo the last import has passed. */
+    fun importDone() {
+        _imported.value = null
+    }
+
     fun show(dialog: HistoryDialog?) {
         _dialog.value = dialog
         keptDialog.keep(dialog)
@@ -206,7 +266,7 @@ class HistoryViewModel(app: Application, private val saved: SavedStateHandle) : 
     fun open(entry: HistoryEntry?) {
         // Another entry's card never stands in for the one opened, while the same entry opened
         // again keeps its card until it is built again.
-        val same = entry != null && entry.text == _showing.value?.text
+        val same = entry != null && entry.key == _showing.value?.key
         _showing.value = entry
         saved[SHOWING_KEY] = entry?.let { savedForm(it.content, settings) }
         cards.show(entry?.let { CardSource.Read(it.content, Origin.HISTORY, it.time) }, keep = same)
@@ -231,12 +291,13 @@ class HistoryViewModel(app: Application, private val saved: SavedStateHandle) : 
         val removed = store.delete(entries)
         val active = _undo.value as? UndoState.Active
         if (removed.isNotEmpty()) {
+            importDone()
             val id = active?.id ?: ++sessions
-            removed.forEach { deleted[it.text] = it }
+            removed.forEach { deleted[it.key] = it }
             _undo.value = UndoState.Active(id, deleted.size)
         }
         val session = _undo.value as? UndoState.Active ?: return 0L
-        return if (entries.any { it.text in deleted }) session.id else 0L
+        return if (entries.any { it.key in deleted }) session.id else 0L
     }
 
     /**
@@ -258,20 +319,21 @@ class HistoryViewModel(app: Application, private val saved: SavedStateHandle) : 
     }
 
     fun rename(entry: HistoryEntry, name: String) {
-        store.rename(entry.text, name)
+        store.rename(entry.key, name)
         show(null)
     }
 
-    fun setShortcut(entry: HistoryEntry, shortcut: Boolean) = store.setShortcut(entry.text, shortcut)
+    fun setShortcut(entry: HistoryEntry, shortcut: Boolean) = store.setShortcut(entry.key, shortcut)
 
-    fun moveToTop(entry: HistoryEntry) = store.moveFavoriteToTop(entry.text)
+    fun moveToTop(entry: HistoryEntry) = store.moveFavoriteToTop(entry.key)
 
     fun setOrder(texts: List<String>) = store.setFavoriteOrder(texts)
 
-    /** Clears the history, which also ends the chance to undo earlier deletions. */
+    /** Clears the history, which also ends the chance to undo earlier deletions or an import. */
     fun clear() {
         store.clear()
         deletesDone()
+        importDone()
         show(null)
     }
 

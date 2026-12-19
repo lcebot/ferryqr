@@ -98,4 +98,15 @@ class ContentNames internal constructor(context: Context, val content: ReadConte
         if (trimmed.isEmpty() || trimmed == content.text.trim()) return false
         return trimmed !in setOf(carried.name ?: payload.raw, headline, automaticShortTitle, kindLabel)
     }
+
+    /**
+     * Whether [query] is part of any text the content goes by, ignoring case: the name the user gave,
+     * the content and its payload's raw text, the name it carries, its headline, its automatic short
+     * title and its kind. A search finds an entry by whatever its row or tile shows and by what it holds.
+     */
+    fun matches(query: String): Boolean {
+        fun String?.holds() = this != null && contains(query, ignoreCase = true)
+        return label.holds() || content.text.holds() || payload.raw.holds() || carried.name.holds() ||
+            headline.holds() || automaticShortTitle.holds() || kindLabel.holds()
+    }
 }

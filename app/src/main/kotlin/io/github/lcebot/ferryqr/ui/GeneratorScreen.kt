@@ -5,14 +5,11 @@ package io.github.lcebot.ferryqr.ui
 import androidx.activity.compose.LocalActivity
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.horizontalScroll
@@ -41,7 +38,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.text.input.clearText
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -150,26 +146,11 @@ fun GeneratorScreen(onBack: () -> Unit) {
         )
     }
 
-    val clearButton: @Composable () -> Unit = {
-        IconButton(onClick = { haptics.tap(); state.field.clearText() }, shapes = IconButtonDefaults.shapes()) {
-            Icon(painterResource(R.drawable.ic_close), stringResource(R.string.generate_clear))
-        }
-    }
-    // The clear button fades and grows in with the first character and goes the same way when the
-    // text is cleared, keeping its place in the field until it has gone.
+    val clearButton: @Composable () -> Unit = { ClearTextButton(state.field) }
+    // The clear button keeps its place in the field until it has gone.
     val clearShown = updateTransition(state.hasText, label = "clear")
     val clearPlace = clearShown.currentState || clearShown.targetState
-    val clearFade = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
-    val clearScale = MaterialTheme.motionScheme.fastSpatialSpec<Float>()
-    val clearArriving: @Composable () -> Unit = {
-        clearShown.AnimatedVisibility(
-            visible = { it },
-            enter = fadeIn(clearFade) + scaleIn(clearScale),
-            exit = fadeOut(clearFade) + scaleOut(clearScale),
-        ) {
-            clearButton()
-        }
-    }
+    val clearArriving: @Composable () -> Unit = { clearShown.ArrivingClearButton(state.field) }
     // The text field one line tall or more, measured but never shown, which tells how much room the
     // field takes at the current font size.
     val probeState = remember { TextFieldState() }

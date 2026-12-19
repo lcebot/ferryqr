@@ -12,6 +12,7 @@ zxingCpp = "3.2.2"
 zxingCore = "3.5.4"
 wechatQrcode = "2.6.0"
 libxposed = "102.0.0"
+json = "20261213"
 
 [libraries]
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "coreKtx" }
@@ -36,6 +37,7 @@ wechat-qrcode = { module = "com.github.jenly1314.WeChatQRCode:wechat-qrcode", ve
 libxposed-api = { module = "io.github.libxposed:api", version.ref = "libxposed" }
 libxposed-service = { module = "io.github.libxposed:service", version.ref = "libxposed" }
 kotlin-test-junit = { module = "org.jetbrains.kotlin:kotlin-test-junit", version.ref = "kotlin" }
+json = { module = "org.json:json", version.ref = "json" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

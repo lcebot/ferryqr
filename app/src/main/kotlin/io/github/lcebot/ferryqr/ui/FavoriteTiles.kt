@@ -69,9 +69,10 @@ internal const val TILES_GROUP = "favorites:tiles"
  * The favorites as tiles. A tap opens one, and a swipe deletes it or takes it out of the favorites
  * as a swipe on a row does, the tiles around it leaning with it. A long press lifts it and opens
  * its menu, unfolding the favorites first, and dragging it then closes the menu and moves it into
- * the place of the tile it is held over, [session] keeping the order once it is let go. Tiles
- * slide into their new places, and come and go fading and growing or shrinking, on the theme's
- * motion. [namesOf] gives the names the history lists show an entry by, as each tile shows it.
+ * the place of the tile it is held over, [session] keeping the order once it is let go. While not
+ * [movable], a long press opens the menu alone and nothing is moved. Tiles slide into their new
+ * places, and come and go fading and growing or shrinking, on the theme's motion. [namesOf] gives
+ * the names the history lists show an entry by, as each tile shows it.
  * A tile let go glides into its place on the spec [settleSpec] gives then, the one the rows of the
  * same [session] glide on.
  */
@@ -85,6 +86,7 @@ internal fun FavoriteTiles(
     inputs: TileInputs,
     arrangement: TileArrangement,
     rowsShown: Int,
+    movable: Boolean,
     list: MagneticList,
     actions: EntryActions,
     onLift: () -> Unit,
@@ -118,6 +120,7 @@ internal fun FavoriteTiles(
                         list = list,
                         arrangement = arrangement,
                         rowsShown = rowsShown,
+                        movable = movable,
                         index = places[tile.record.key] ?: -1,
                         last = inputs.keys.lastIndex,
                         listed = namesOf(tile.entry),
@@ -144,9 +147,9 @@ internal fun FavoriteTiles(
 
 /**
  * One tile of the favorites, [record], showing [entry], or the entry it was last listed as while
- * [gone]. It is [index] in the order, of which [last] is the last place, and [listed] gives the
- * names the history lists show it by. It comes and goes fading and growing or shrinking, and once
- * gone it is let go of the board.
+ * [gone]. It is [index] in the order, of which [last] is the last place, and it is moved only while
+ * [movable]; [listed] gives the names the history lists show it by. It comes and goes fading and
+ * growing or shrinking, and once gone it is let go of the board.
  */
 @Composable
 private fun TileSlot(
@@ -159,6 +162,7 @@ private fun TileSlot(
     list: MagneticList,
     arrangement: TileArrangement,
     rowsShown: Int,
+    movable: Boolean,
     index: Int,
     last: Int,
     listed: ContentNames?,
@@ -178,7 +182,7 @@ private fun TileSlot(
         session = session,
         actions = actions,
         // Only a tile in view is picked up, since only one in view has a finger followed on it.
-        grip = grip.takeIf { visible },
+        grip = grip.takeIf { visible && movable },
     )
     // The board places the tile by how its handle lifts it.
     SideEffect { record.handle = handle }
@@ -227,7 +231,9 @@ private fun TileSlot(
             onClick = touch.unlessBusy { if (visible) actions.onOpen(entry) },
             // Its menu, which it opens as it is lifted, closes as it is dragged.
             onLongClick = touch.unlessBusy {
-                if (handle.grip?.pickUp(touch, pressed = true) == true) {
+                if (!movable) {
+                    menu.expanded = true
+                } else if (handle.grip?.pickUp(touch, pressed = true) == true) {
                     onLift()
                     menu.expanded = true
                 }
@@ -239,7 +245,7 @@ private fun TileSlot(
                     menu.expanded = true
                     true
                 }
-                customActions = listOfNotNull(
+                customActions = if (!movable) emptyList() else listOfNotNull(
                     CustomAccessibilityAction(earlier) { session.move(tile, -1); true }.takeIf { index > 0 },
                     CustomAccessibilityAction(later) { session.move(tile, 1); true }.takeIf { index in 0 until last },
                 )

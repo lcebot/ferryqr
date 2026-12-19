@@ -13,6 +13,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import io.github.lcebot.ferryqr.dispatch.CardSource
+import io.github.lcebot.ferryqr.dispatch.Dispatcher
+import io.github.lcebot.ferryqr.dispatch.FerryEnv
 import io.github.lcebot.ferryqr.dispatch.Origin
 import io.github.lcebot.ferryqr.dispatch.ReadContent
 import io.github.lcebot.ferryqr.dispatch.ResultCard
@@ -24,6 +26,7 @@ import io.github.lcebot.ferryqr.ui.ImageScanSheet
 import io.github.lcebot.ferryqr.ui.ProvideFavoriteNaming
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -119,6 +122,12 @@ class ImageScanViewModel(app: Application) : AndroidViewModel(app) {
      */
     private var recorded: ReadContent? = null
 
+    /**
+     * Whether a code of the image was recorded already. Only the first is a new scan; switching to
+     * another code of the same image records it as opening it would.
+     */
+    private var scanned = false
+
     /** When the image was read, which dates its codes as the time of a scan dates a code read by the camera. */
     private var scannedAt = 0L
 
@@ -139,6 +148,9 @@ class ImageScanViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The card of the code the sheet shows. */
     val card: StateFlow<ResultCard?> = cards.card
+
+    /** Messages about that card, for the sheet to show. */
+    val cardMessages: Flow<String> = cards.messages
 
     /** The image is read once per activity, so an activity made again shows the same result. */
     fun load(uri: Uri) {
@@ -163,17 +175,40 @@ class ImageScanViewModel(app: Application) : AndroidViewModel(app) {
      * that could not be read has no content to route; WeChat gets its picture.
      */
     fun show(scan: ImageScan.Read, index: Int?) {
-        val source = if (index != null) {
-            val code = scan.codes[index]
-            val content = code.code.content
-            if (content != recorded) {
-                recorded = content
-                if (content != null) history.record(content)
-            }
-            content?.let { CardSource.Read(it, Origin.IMAGE, scannedAt) } ?: code.crop?.let { CardSource.LocatedMini(it, Origin.IMAGE) }
-        } else {
-            scan.miniCrop?.let { CardSource.LocatedMini(it, Origin.IMAGE) }
+        val code = index?.let { scan.codes[it] }
+        val content = code?.code?.content
+        val source = when {
+            content != null -> CardSource.Read(content, Origin.IMAGE, scannedAt)
+            code != null -> code.crop?.let { CardSource.LocatedMini(it, Origin.IMAGE) }
+            else -> scan.miniCrop?.let { CardSource.LocatedMini(it, Origin.IMAGE) }
         }
         cards.show(source, keep = true)
+        if (code != null && content != recorded) {
+            recorded = content
+            if (source is CardSource.Read) record(source)
+        }
+    }
+
+    /**
+     * Records the content of [source] once its card is asked for, so what a new scan tells of it, a
+     * copy made of it and when it was scanned before, is told on the card it belongs to.
+     */
+    private fun record(source: CardSource.Read) {
+        val content = source.content
+        if (scanned) {
+            history.record(content)
+            return
+        }
+        scanned = true
+        val app = getApplication<Application>()
+        val seenBefore = history.record(content)
+        // The sheet never hands a code straight on, so its routing is worked out only for the copy,
+        // as the card works it out, and the code scanned before is always told on its card.
+        viewModelScope.launch {
+            NewScans.copy(app, source, cards) {
+                withContext(Dispatchers.Default) { Dispatcher.plan(FerryEnv(app), content, source.origin) }
+            }
+            NewScans.tellSeenBefore(app, cards, source, seenBefore)
+        }
     }
 }

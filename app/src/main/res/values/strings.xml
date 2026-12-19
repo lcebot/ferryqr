@@ -63,6 +63,9 @@
     <string name="open_in_app">Open in %1$s</string>
     <string name="scan_again_in_app">Scan again in %1$s</string>
     <string name="scan_again_prompt">Please scan again</string>
+    <string name="scanned_before_today">Scanned before, today at %1$s</string>
+    <string name="scanned_before_yesterday">Scanned before, yesterday at %1$s</string>
+    <string name="scanned_before_on">Scanned before, on %1$s at %2$s</string>
     <string name="ferried_to_app">Ferried to %1$s</string>
     <string name="open_app_scanner">Open %1$s scanner</string>
     <string name="pick_from_album_in_app">Choose this image from the album in the %1$s scanner.</string>
@@ -98,6 +101,7 @@
 
     <string name="back">Back</string>
     <string name="clear">Clear</string>
+    <string name="clear_text">Clear text</string>
     <string name="cancel">Cancel</string>
     <string name="save">Save</string>
     <string name="delete">Delete</string>
@@ -230,8 +234,12 @@
     <string name="settings_full_brightness_desc">Turns the screen to full brightness while a code is enlarged, and restores it after.</string>
     <string name="settings_remember_format">Remember the last format</string>
     <string name="settings_remember_format_desc">The create page starts with the format chosen last time. When off, it picks one automatically.</string>
+    <string name="settings_scan_title">Scanning</string>
+    <string name="auto_copy">Copy code text automatically</string>
+    <string name="auto_copy_desc">When the content of a code cannot be opened or ferried, it is copied to the clipboard.</string>
     <string name="settings_keep_title">Keep in history</string>
-    <string name="settings_keep_intro">These may hold sensitive information. Those switched on are kept in history after a scan.</string>
+    <string name="settings_keep_intro">These may hold sensitive information. Those checked are kept in history after a scan, while codes without sensitive information are always kept.</string>
+    <string name="settings_keep_none">None</string>
     <string name="settings_favorite_layout">Layout</string>
     <string name="favorite_layout_list">List</string>
     <string name="favorite_layout_tiles">Tiles</string>
@@ -256,12 +264,31 @@
     <string name="history_cleared">History cleared</string>
     <string name="history_damaged_title">Part of the history could not be read</string>
     <string name="history_damaged_body">The history file is damaged. The entries that could be read are kept. Export the original file to recover the rest by hand.</string>
-    <string name="history_damaged_export">Export</string>
     <string name="history_damaged_discard">Discard</string>
     <string name="history_damaged_exported">Original history file exported</string>
     <string name="history_damaged_export_failed">Could not export the history file</string>
+    <string name="history_transfer">Import and export</string>
+    <string name="history_import_merge">Merge</string>
+    <string name="history_import_replace">Replace</string>
+    <string name="history_export">Export</string>
+    <string name="history_import">Import</string>
+    <string name="history_exported">History exported</string>
+    <string name="history_export_failed">History could not be exported</string>
+    <plurals name="history_imported">
+        <item quantity="one">Imported %1$d entry</item>
+        <item quantity="other">Imported %1$d entries</item>
+    </plurals>
+    <string name="history_import_failed">This file could not be read</string>
+    <string name="history_import_empty">This file holds no history</string>
+    <string name="history_import_title">Import history</string>
+    <plurals name="history_import_body">
+        <item quantity="one">This file holds %1$d entry.</item>
+        <item quantity="other">This file holds %1$d entries.</item>
+    </plurals>
     <string name="history_empty_title">No history yet</string>
     <string name="history_empty_body">Scanned codes are saved on this device only and can be cleared at any time.</string>
+    <string name="history_search_hint">Search history</string>
+    <string name="history_no_match">Nothing found</string>
     <string name="history_deleted">Entry deleted</string>
     <plurals name="history_deleted_count">
         <item quantity="one">%1$d entry deleted</item>
@@ -281,7 +308,7 @@
     </plurals>
     <string name="favorites_show_less">Show less</string>
     <string name="favorites_reorder">Reorder</string>
-    <string name="favorites_reorder_done">Done</string>
+    <string name="done">Done</string>
     <string name="favorite_move_up">Move up</string>
     <string name="favorite_move_down">Move down</string>
     <string name="favorite_move_top">Move to top</string>
@@ -311,7 +338,6 @@
     <string name="generate_title">Create code</string>
     <string name="generate_input">Content</string>
     <string name="generate_placeholder">Type or paste text</string>
-    <string name="generate_clear">Clear text</string>
     <string name="generate_empty">The code appears here while typing</string>
     <string name="generate_empty_unfit">Cannot use the selected format</string>
     <string name="code_copy">Copy image</string>

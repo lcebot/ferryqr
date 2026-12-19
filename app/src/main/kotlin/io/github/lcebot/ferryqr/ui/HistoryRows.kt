@@ -2,7 +2,6 @@
 
 package io.github.lcebot.ferryqr.ui
 
-import android.text.format.DateFormat
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -33,8 +32,8 @@ import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
 import io.github.lcebot.ferryqr.R
 import io.github.lcebot.ferryqr.dispatch.ContentNames
+import io.github.lcebot.ferryqr.history.HistoryDays
 import io.github.lcebot.ferryqr.history.HistoryEntry
-import java.util.Date
 import kotlin.math.roundToInt
 
 /**
@@ -138,7 +137,7 @@ private fun EntryItem(
 ) {
     val context = LocalContext.current
     val shown = rememberNames(entry, listed)
-    val time = remember(entry.time) { DateFormat.getTimeFormat(context).format(Date(entry.time)) }
+    val time = remember(entry.time) { HistoryDays.time(context, entry.time) }
     // A favorite is kept for what it is rather than when it was scanned, so its trailing slot holds
     // only its drag handle, while the favorites are reordered, and the other entries' slot holds
     // their time. Every row keeps the slot whether anything shows in it or not: the list item puts
