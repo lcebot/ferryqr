@@ -8,7 +8,7 @@ import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedVisibilityScope
-import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.updateTransition
@@ -93,8 +93,10 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
@@ -120,10 +122,23 @@ import io.github.lcebot.ferryqr.history.FavoriteShortcuts
 import io.github.lcebot.ferryqr.history.HistoryDays
 import io.github.lcebot.ferryqr.history.HistoryEntry
 import java.time.LocalDate
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+
+/** Space over the search field, which keeps it off the title row once the top bar has collapsed. */
+private val SEARCH_STRIP_TOP = 8.dp
 
 /** Space under the search field, between it and the content scrolling beneath the top bar. */
-private val SEARCH_STRIP_BOTTOM = 8.dp
+private val SEARCH_STRIP_BOTTOM = 16.dp
+
+/**
+ * How long closing the search waits for the keyboard to be down before the field goes anyway, for
+ * a keyboard that never reports going.
+ */
+private const val KEYBOARD_DOWN_TIMEOUT_MS = 1000L
 
 /** What the history page shows below its top bar. */
 private enum class HistoryContent { LOADING, EMPTY, LIST }
@@ -200,22 +215,42 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
     // Back leaves reordering before it leaves the page, as Done does; each move was kept as it was made.
     BackHandler(enabled = favoriteDrag.active) { favoriteDrag.finish(settle) }
 
+    // The closing of the search while it waits for the keyboard to be down, which the search button
+    // already shows as closed.
+    var closing by remember { mutableStateOf<Job?>(null) }
+    val keyboardInsets = WindowInsets.ime
+    val density = LocalDensity.current
+
     fun openSearch() {
         // A search lists only some of the favorites, which cannot be put in order among the others,
         // so reordering ends with each move kept, as Done ends it.
         if (favoriteDrag.active) favoriteDrag.finish(settle)
+        closing?.cancel()
+        closing = null
         searching = true
         focusSearch = true
     }
 
     fun closeSearch() {
-        searching = false
+        if (!searching || closing != null) return
         focusSearch = false
-        query.clearText()
         focusManager.clearFocus()
+        // The field leaves with the strip, and its input with it, which would cut the keyboard off
+        // as it slides down, so the strip folds away only once the keyboard is down.
+        closing = scope.launch {
+            try {
+                val _ = withTimeoutOrNull(KEYBOARD_DOWN_TIMEOUT_MS) {
+                    snapshotFlow { keyboardInsets.getBottom(density) }.first { it == 0 }
+                }
+                searching = false
+                query.clearText()
+            } finally {
+                closing = null
+            }
+        }
     }
 
-    BackHandler(enabled = searching) { closeSearch() }
+    BackHandler(enabled = searching && closing == null) { closeSearch() }
 
     // The search goes with the last entry, as its button does.
     val empty = lists != null && count == 0
@@ -277,7 +312,7 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
                         // Checked while the search field shows, which the same button closes again.
                         BarAction(visible = count > 0, fade = barFade, resize = barResize) {
                             IconToggleButton(
-                                checked = searchShown,
+                                checked = searchShown && closing == null,
                                 onCheckedChange = { on ->
                                     haptics.toggle(on)
                                     if (on) openSearch() else closeSearch()
@@ -308,7 +343,7 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
                 SearchStrip(
                     visible = searchShown,
                     query = query,
-                    overlapped = { scrollBehavior.state.overlappedFraction > OVERLAP_THRESHOLD },
+                    collapsed = { scrollBehavior.state.collapsedFraction },
                     takeFocus = focusSearch,
                     onFocused = { focusSearch = false },
                 )
@@ -337,7 +372,6 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
                     modifier = Modifier.fillMaxSize().padding(padding),
                 )
                 HistoryContent.LIST -> BoxWithConstraints(Modifier.fillMaxSize()) {
-                    val density = LocalDensity.current
                     val groups = listed?.days.orEmpty()
                     val shownFavorites = listed?.favorites.orEmpty()
                     val available = constraints.maxWidth - with(density) {
@@ -742,41 +776,26 @@ private fun EmptyState(@DrawableRes icon: Int, title: String, modifier: Modifier
 }
 
 /**
- * Material's top bar turns to its scrolled colour once content lies under it by more than this
- * fraction of its height, and the search strip turns with it.
- */
-private const val OVERLAP_THRESHOLD = 0.01f
-
-/**
  * The search field under the top bar while [visible], fixed there as part of the bar, as Material's
- * app bar with search holds one: no shadow, and while content is [overlapped] beneath, the strip
- * takes the bar's scrolled colour and the field the one Material gives a search field in a scrolled
- * app bar, both on the bar's own colour animation. It opens and closes on the page's spatial spring,
- * which the page's top padding follows, so the content moves down by the field rather than under it.
+ * app bar with search holds one: no shadow, and as the bar [collapsed], the strip turns from the
+ * bar's colour to its scrolled colour and the field from the colour Material gives a search field in
+ * an app bar to the one it gives it in a scrolled one. Both turn frame by frame with the bar, on the
+ * easing Material's two-row bar turns on. It opens and closes on the page's spatial spring, which the
+ * page's top padding follows, so the content moves down by the field rather than under it.
  */
 @Composable
 private fun SearchStrip(
     visible: Boolean,
     query: TextFieldState,
-    overlapped: () -> Boolean,
+    collapsed: () -> Float,
     takeFocus: Boolean,
     onFocused: () -> Unit,
 ) {
     val barColors = TopAppBarDefaults.topAppBarColors()
-    val currentOverlapped by rememberUpdatedState(overlapped)
-    // Derived, so scrolling recomposes the strip only as the colours change sides.
-    val scrolled by remember { derivedStateOf { currentOverlapped() } }
-    val colorSpec = MaterialTheme.motionScheme.defaultEffectsSpec<Color>()
-    val strip by animateColorAsState(
-        if (scrolled) barColors.scrolledContainerColor else barColors.containerColor,
-        colorSpec,
-        label = "search-strip",
-    )
-    val field by animateColorAsState(
-        if (scrolled) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.surfaceContainer,
-        colorSpec,
-        label = "search-field",
-    )
+    val field = MaterialTheme.colorScheme.surfaceContainer
+    val scrolledField = MaterialTheme.colorScheme.surfaceContainerHighest
+    // Read while drawing, so collapsing the bar redraws the strip without composing it again.
+    val turned = { FastOutLinearInEasing.transform(collapsed()) }
     val spatial = MaterialTheme.motionScheme.defaultSpatialSpec<IntSize>()
     val fade = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
     AnimatedVisibility(
@@ -788,18 +807,20 @@ private fun SearchStrip(
             query = query,
             takeFocus = takeFocus,
             onFocused = onFocused,
-            container = field,
             modifier = Modifier
-                .drawBehind { drawRect(strip) }
+                .drawBehind { drawRect(lerp(barColors.containerColor, barColors.scrolledContainerColor, turned())) }
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-                .padding(start = 16.dp, end = 16.dp, bottom = SEARCH_STRIP_BOTTOM),
+                .padding(start = 16.dp, end = 16.dp, top = SEARCH_STRIP_TOP, bottom = SEARCH_STRIP_BOTTOM)
+                .drawBehind {
+                    drawRoundRect(lerp(field, scrolledField, turned()), cornerRadius = CornerRadius(size.height / 2))
+                },
         )
     }
 }
 
 /**
- * The search field: Material's search bar input field on [container], with a button that clears
- * [query] while it holds text. It takes the focus and opens the keyboard as it comes while
+ * The search field: Material's search bar input field, whose container [modifier] draws, with a
+ * button that clears [query] while it holds text. It takes the focus and opens the keyboard as it comes while
  * [takeFocus], then says so through [onFocused]. The keyboard's search key only puts the keyboard
  * away, since the list follows the query as it is typed.
  */
@@ -808,7 +829,6 @@ private fun HistorySearchField(
     query: TextFieldState,
     takeFocus: Boolean,
     onFocused: () -> Unit,
-    container: Color,
     modifier: Modifier = Modifier,
 ) {
     val focus = remember { FocusRequester() }
@@ -832,6 +852,9 @@ private fun HistorySearchField(
         placeholder = { Text(stringResource(R.string.history_search_hint)) },
         leadingIcon = { Icon(painterResource(R.drawable.ic_search), contentDescription = null) },
         trailingIcon = { holdsText.ArrivingClearButton(query) },
-        colors = SearchBarDefaults.inputFieldColors(focusedContainerColor = container, unfocusedContainerColor = container),
+        colors = SearchBarDefaults.inputFieldColors(
+            focusedContainerColor = Color.Transparent,
+            unfocusedContainerColor = Color.Transparent,
+        ),
     )
 }
