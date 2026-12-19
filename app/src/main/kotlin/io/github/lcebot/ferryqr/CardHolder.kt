@@ -133,7 +133,9 @@ class CardHolder(
      */
     fun tell(message: String, source: CardSource) {
         synchronized(lock) {
-            if (source == requests.value.source) _messages.trySend(message)
+            if (source == requests.value.source) {
+                val _ = _messages.trySend(message)
+            }
         }
     }
 
@@ -146,6 +148,6 @@ class CardHolder(
         next is CardSource.Read && shown is CardSource.Read && next.copy(tried = false) == shown.copy(tried = false)
 
     private fun forgetMessages() {
-        while (_messages.tryReceive().isSuccess) Unit
+        while (_messages.tryReceive().isSuccess) {}
     }
 }

@@ -229,7 +229,7 @@ fun RenameDialog(
             // The dialog has a window of its own, and the keyboard only opens for a focused window.
             val window = LocalWindowInfo.current
             LaunchedEffect(Unit) {
-                snapshotFlow { window.isWindowFocused }.first { it }
+                val _ = snapshotFlow { window.isWindowFocused }.first { it }
                 focus.requestFocus()
             }
             OutlinedTextField(

@@ -459,7 +459,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         val source = CardSource.LocatedMini(crop, origin)
         cards.show(source)
         move(Phase.Showing(source))
-        _events.trySend(ScanEvent.MiniCodeFound)
+        val _ = _events.trySend(ScanEvent.MiniCodeFound)
     }
 
     /** Lets go of the cards of the codes left behind, so none of them shows for the next code. */
@@ -515,7 +515,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun message(@StringRes text: Int, failure: Boolean = false) {
-        _events.trySend(ScanEvent.Message(text, failure))
+        val _ = _events.trySend(ScanEvent.Message(text, failure))
     }
 
     fun decodeImage(uri: Uri) {

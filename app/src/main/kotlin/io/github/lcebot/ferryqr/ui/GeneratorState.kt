@@ -92,7 +92,7 @@ internal class GeneratorState(
     // Android only lets the focused app read the clipboard, so it waits for focus before reading it.
     private suspend fun prefill(context: Context, window: WindowInfo) {
         if (prefilled) return
-        snapshotFlow { window.isWindowFocused }.first { it }
+        val _ = snapshotFlow { window.isWindowFocused }.first { it }
         prefilled = true
         val clip = withContext(Dispatchers.IO) { readClipboardText(context) }
         // Typing may have begun while the page waited for focus, and the clipboard never replaces it.

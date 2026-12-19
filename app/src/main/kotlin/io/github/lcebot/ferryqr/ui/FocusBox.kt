@@ -56,7 +56,7 @@ internal fun FocusBox(tap: FocusTap?, held: StateFlow<Boolean>) {
             shown.targetState = true
             // Waits on the focus itself rather than on what the page last saw of it, so a focus let
             // go before the page saw it held still fades the box.
-            held.first { !it }
+            val _ = held.first { !it }
             shown.targetState = false
         }
         val color = CameraOverlayStyle.accent

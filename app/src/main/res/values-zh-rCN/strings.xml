@@ -234,7 +234,14 @@
     <string name="auto_copy_desc">二维码的内容不可被打开或 Ferry 时，自动复制到剪贴板。</string>
     <string name="settings_keep_title">保存到历史记录</string>
     <string name="settings_keep_intro">以下内容可能含有敏感信息。勾选的项目会在扫描后保存到历史记录，不含敏感信息的二维码则始终保存。</string>
-    <string name="settings_keep_none">不保存</string>
+    <string name="settings_keep_all">全部保存</string>
+    <string name="settings_keep_except">%1$s不保存</string>
+    <string name="settings_keep_no_sensitive">敏感信息均不保存</string>
+    <string name="keep_left_wifi_password">@string/keep_wifi_password</string>
+    <string name="keep_left_boarding_pass">@string/kind_boarding_pass</string>
+    <string name="keep_left_esim">@string/kind_esim</string>
+    <string name="keep_left_passkey">@string/kind_fido</string>
+    <string name="keep_left_otp">@string/kind_otp</string>
     <string name="settings_favorite_layout">布局</string>
     <string name="favorite_layout_list">列表</string>
     <string name="favorite_layout_tiles">磁贴</string>
@@ -261,7 +268,6 @@
     <string name="history_damaged_discard">舍弃</string>
     <string name="history_damaged_exported">已导出原历史记录文件</string>
     <string name="history_damaged_export_failed">无法导出历史记录文件</string>
-    <string name="history_transfer">导入和导出</string>
     <string name="history_import_merge">合并</string>
     <string name="history_import_replace">覆盖</string>
     <string name="history_export">导出</string>

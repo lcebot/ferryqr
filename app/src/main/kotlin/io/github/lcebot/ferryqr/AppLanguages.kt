@@ -33,7 +33,7 @@ internal fun Application.languages(scope: CoroutineScope): StateFlow<LocaleList>
 internal fun Application.configurationChanges(): Flow<Configuration> = callbackFlow<Configuration> {
     val changes = object : ComponentCallbacks {
         override fun onConfigurationChanged(newConfig: Configuration) {
-            trySend(Configuration(newConfig))
+            val _ = trySend(Configuration(newConfig))
         }
 
         @Suppress("OVERRIDE_DEPRECATION")

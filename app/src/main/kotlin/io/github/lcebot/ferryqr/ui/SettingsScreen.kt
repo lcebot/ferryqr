@@ -133,22 +133,24 @@ private fun ScanSettings() {
 }
 
 /**
- * Which kinds of sensitive content are kept in history after a scan: a row naming those kept, joined
- * as the language joins a list, which opens the dialog that chooses them.
+ * What is kept in history after a scan: a row saying all of it is but for the sensitive kinds left
+ * out, named and joined as the language joins a list, which opens the dialog that chooses them.
  */
 @Composable
 private fun KeepItem(shape: Shape) {
     val settings = rememberAppSettings()
     val haptics = rememberHaptics()
     var choosing by rememberSaveable { mutableStateOf(false) }
-    val kept = SensitiveKind.entries
-        .filter { settings.keeps(it).flow.collectAsStateWithLifecycle().value }
-        .map { stringResource(keptLabel(it)) }
+    val left = SensitiveKind.entries.filterNot { settings.keeps(it).flow.collectAsStateWithLifecycle().value }
+    val leftNames = left.map { stringResource(leftName(it)) }
     val locale = LocalConfiguration.current.locales[0]
-    val summary = if (kept.isEmpty()) {
-        stringResource(R.string.settings_keep_none)
-    } else {
-        remember(locale, kept) { ListFormatter.getInstance(locale).format(kept) }
+    val summary = when (left.size) {
+        0 -> stringResource(R.string.settings_keep_all)
+        SensitiveKind.entries.size -> stringResource(R.string.settings_keep_no_sensitive)
+        else -> stringResource(
+            R.string.settings_keep_except,
+            remember(locale, leftNames) { ListFormatter.getInstance(locale).format(leftNames) },
+        )
     }
     SegmentedListItem(
         onClick = {
@@ -167,13 +169,18 @@ private fun KeepItem(shape: Shape) {
 
 /**
  * Chooses the kinds of sensitive content kept in history, under the note that says what they may
- * hold and that those checked are kept: a checkbox for each, which its whole row toggles, each
- * change applied at once.
+ * hold and that those checked are kept: a checkbox for each, which its whole row toggles. As a
+ * confirming dialog, it changes the settings only once Done is pressed, and leaving it any other way
+ * keeps them as they were.
  */
 @Composable
 private fun KeepDialog(onClose: () -> Unit) {
     val settings = rememberAppSettings()
     val haptics = rememberHaptics()
+    // The names of the kinds checked, which outlive the dialog's activity being made again.
+    var checked by rememberSaveable {
+        mutableStateOf(SensitiveKind.entries.filter { settings.keeps(it).value }.map { it.name }.toSet())
+    }
     TonedAlertDialog(
         onDismissRequest = onClose,
         icon = R.drawable.ic_history,
@@ -183,8 +190,7 @@ private fun KeepDialog(onClose: () -> Unit) {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(stringResource(R.string.settings_keep_intro), Modifier.padding(bottom = KEEP_NOTE_GAP))
                 SensitiveKind.entries.forEach { kind ->
-                    val setting = settings.keeps(kind)
-                    val keep by setting.flow.collectAsStateWithLifecycle()
+                    val keep = kind.name in checked
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -192,7 +198,7 @@ private fun KeepDialog(onClose: () -> Unit) {
                             .clip(MaterialTheme.shapes.small)
                             .toggleable(value = keep, role = Role.Checkbox) { on ->
                                 haptics.toggle(on)
-                                setting.value = on
+                                checked = if (on) checked + kind.name else checked - kind.name
                             },
                         horizontalArrangement = Arrangement.spacedBy(KEEP_LABEL_GAP),
                         verticalAlignment = Alignment.CenterVertically,
@@ -210,11 +216,17 @@ private fun KeepDialog(onClose: () -> Unit) {
         confirmButton = {
             TextButton(
                 onClick = {
-                    haptics.tap()
+                    haptics.confirm()
+                    SensitiveKind.entries.forEach { settings.keeps(it).value = it.name in checked }
                     onClose()
                 },
                 shapes = ButtonDefaults.shapes(),
             ) { Text(stringResource(R.string.done)) }
+        },
+        dismissButton = {
+            TextButton(onClick = { haptics.tap(); onClose() }, shapes = ButtonDefaults.shapes()) {
+                Text(stringResource(R.string.cancel))
+            }
         },
     )
 }
@@ -462,6 +474,16 @@ private fun keptLabel(kind: SensitiveKind): Int = when (kind) {
     SensitiveKind.ESIM -> R.string.kind_esim
     SensitiveKind.PASSKEY -> R.string.kind_fido
     SensitiveKind.OTP -> R.string.kind_otp
+}
+
+/** The name of [kind] within the summary's sentence, which English writes in lower case. */
+@StringRes
+private fun leftName(kind: SensitiveKind): Int = when (kind) {
+    SensitiveKind.WIFI_PASSWORD -> R.string.keep_left_wifi_password
+    SensitiveKind.BOARDING_PASS -> R.string.keep_left_boarding_pass
+    SensitiveKind.ESIM -> R.string.keep_left_esim
+    SensitiveKind.PASSKEY -> R.string.keep_left_passkey
+    SensitiveKind.OTP -> R.string.keep_left_otp
 }
 
 @StringRes

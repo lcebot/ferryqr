@@ -27,7 +27,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** Entries other than favorites beyond this many are dropped, oldest first. */
-private const val MAX_ENTRIES = 500
+private const val MAX_ENTRIES = 512
 
 // Far above what a full history takes, so a large file picked by mistake is turned down before
 // it fills the memory.
@@ -183,7 +183,9 @@ class HistoryStore private constructor(private val context: Context) {
                 pending.forEach { current = withinLimits(current, it(current)) }
                 pending.clear()
                 _entries.value = current
-                if (current != read.entries) saves.trySend(Unit)
+                if (current != read.entries) {
+                    val _ = saves.trySend(Unit)
+                }
             }
             // A file that could neither be read nor set aside holds the only copy of the history, so
             // for the rest of the process nothing is written over it, and the shortcuts stay as they
@@ -261,7 +263,7 @@ class HistoryStore private constructor(private val context: Context) {
      * [mergeHistory], or with [replace] in its place, favorites and shortcuts included, in one change.
      */
     suspend fun import(file: ImportFile.Ready, replace: Boolean): HistoryImport {
-        entries.filterNotNull().first()
+        val _ = entries.filterNotNull().first()
         val taken = file.entries
         val done = update<HistoryImport?>(
             unread = null,
@@ -299,7 +301,7 @@ class HistoryStore private constructor(private val context: Context) {
      */
     suspend fun findSavedContent(saved: String, format: String): ReadContent? {
         if (!saved.startsWith(SAVED_TEXT)) return findSaved(saved)?.content
-        entries.filterNotNull().first()
+        val _ = entries.filterNotNull().first()
         return ReadContent.of(saved.removePrefix(SAVED_TEXT), format)
     }
 
@@ -494,7 +496,7 @@ class HistoryStore private constructor(private val context: Context) {
             _entries.value = next
             did
         }
-        saves.trySend(Unit)
+        val _ = saves.trySend(Unit)
         return result
     }
 

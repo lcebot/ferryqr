@@ -12,7 +12,7 @@ import io.github.lcebot.ferryqr.content.kindOf
 import io.github.lcebot.ferryqr.content.sensitiveKind
 
 /**
- * Room for a whole history several times over. History keeps at most 500 entries besides the
+ * Room for a whole history several times over. History keeps at most 512 entries besides the
  * favorites, and the cards, the shortcuts and the naming dialogs keep readings and names of their
  * own beside those of the history lists, so every layer finds the reading the others made, and
  * the history lists still find every entry named once it has been, which is what lets them show

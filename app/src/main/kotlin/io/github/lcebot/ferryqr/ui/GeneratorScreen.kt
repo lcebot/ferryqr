@@ -254,7 +254,7 @@ private fun rememberOpenAfterKeyboard(): (open: () -> Unit) -> Unit {
                 focus.clearFocus()
                 keyboard?.hide()
                 scope.launch {
-                    withTimeoutOrNull(KEYBOARD_CLOSE_TIMEOUT_MS) {
+                    val _ = withTimeoutOrNull(KEYBOARD_CLOSE_TIMEOUT_MS) {
                         snapshotFlow { imeTarget.getBottom(density) }.first { it == 0 }
                     }
                     open()

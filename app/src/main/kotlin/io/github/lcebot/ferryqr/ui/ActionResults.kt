@@ -4,8 +4,6 @@ import android.app.Activity
 import android.content.Context
 import androidx.activity.compose.LocalActivity
 import androidx.annotation.StringRes
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
@@ -15,8 +13,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import io.github.lcebot.ferryqr.R
 import io.github.lcebot.ferryqr.dispatch.ActionResult
@@ -31,10 +27,10 @@ import kotlinx.coroutines.launch
 enum class CloseReason { HANDOFF, DISMISSED }
 
 /**
- * A [ModalSheet] holding a result card, with a snackbar host of its own along the bottom of the
- * sheet. The sheet is a window over the page, so a snackbar of the page would show under it. The
- * sheet keeps its content clear of the navigation bar, and the host with it, and the host shows one
- * message at a time, each in place of the last.
+ * A [ModalSheet] holding a result card, with a snackbar host of its own standing on the sheet's top
+ * edge. The sheet is a window over the page, so a snackbar of the page would show under it, and one
+ * inside the sheet would cover the card's actions. The host shows one message at a time, each in
+ * place of the last.
  *
  * [content] is given what runs one of the card's actions, once until the card is back in front,
  * what shows a message in the sheet and what closes it. Actions are followed by [ActionResults].
@@ -67,11 +63,8 @@ internal fun CardSheet(
     // Each shows for its full time before the next, so a copy made as the code was scanned is told
     // before what follows it about the same scan.
     LaunchedEffect(messages, snackbar) { messages.collect { snackbar.showLatest(it) } }
-    ModalSheet(closer, dismissal = CloseReason.DISMISSED) {
-        Box(Modifier.fillMaxWidth()) {
-            content(onAction, onMessage) { closer.close(CloseReason.DISMISSED) }
-            SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
-        }
+    ModalSheet(closer, dismissal = CloseReason.DISMISSED, aboveSheet = { SnackbarHost(snackbar) }) {
+        content(onAction, onMessage) { closer.close(CloseReason.DISMISSED) }
     }
 }
 

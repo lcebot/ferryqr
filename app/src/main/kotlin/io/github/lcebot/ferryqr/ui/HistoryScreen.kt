@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -71,13 +72,13 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -87,6 +88,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -97,6 +99,7 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.coerceAtLeast
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -109,27 +112,12 @@ import io.github.lcebot.ferryqr.history.FavoriteShortcuts
 import io.github.lcebot.ferryqr.history.HistoryDays
 import io.github.lcebot.ferryqr.history.HistoryEntry
 import java.time.LocalDate
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collectLatest
-
-/*
- * The bar's glyphs are drawn at sizes that make them look equally large. Measured with
- * icon_metrics.py, the square root of the area of the convex hull of each glyph's ink is 0.639 of
- * the side for clearing, 0.567 for searching and 0.502 for import and export. Clearing keeps the
- * standard 24dp, so searching is drawn at 24 * 0.639 / 0.567 and import and export at
- * 24 * 0.639 / 0.502.
- */
-private val SEARCH_ICON = 27.dp
-private val TRANSFER_ICON = 30.5.dp
-
-/** How long typing pauses before the list follows the search field, so it does not change under every keystroke. */
-private const val SEARCH_DEBOUNCE_MILLIS = 250L
 
 /**
- * How far the empty state of a search stands below the field. It stays near the field rather than
- * in the middle of the page, so it is in sight above the keyboard.
+ * Space above the search field, so it stands apart from the top bar once the bar has collapsed onto
+ * it, as it does whenever the list goes up to the field from further down.
  */
-private val NO_MATCH_TOP = 48.dp
+private val SEARCH_FIELD_TOP = 8.dp
 
 /** What the history page shows below its top bar. */
 private enum class HistoryContent { LOADING, EMPTY, LIST }
@@ -178,17 +166,16 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
     // The search lasts while the page does, and leaving the page closes it.
     var searching by rememberSaveable { mutableStateOf(false) }
     val query = rememberTextFieldState()
-    // What the list is cut to: the query once typing pauses, or nothing as soon as it is cleared.
-    var applied by remember { mutableStateOf(query.text.toString().trim()) }
-    LaunchedEffect(query) {
-        snapshotFlow { query.text.toString().trim() }.collectLatest {
-            if (it.isNotEmpty()) delay(SEARCH_DEBOUNCE_MILLIS)
-            applied = it
-        }
-    }
+    // The list follows every keystroke: matching a full history takes far less than a frame.
+    val applied by remember(query) { derivedStateOf { query.text.toString().trim() } }
     // Only opening the search takes the focus and opens the keyboard, not the field coming back
     // into view or into a page made again.
     var focusSearch by remember { mutableStateOf(false) }
+    // Counts the searches opened, each sending the list up to the field once the field is among its items.
+    var toField by remember { mutableIntStateOf(0) }
+    LaunchedEffect(toField) {
+        if (toField > 0) listState.animateScrollToItem(0)
+    }
     val searchShown = searching && count > 0
     // The entries the page lists: those the search matches while it has a query, else all of them.
     // Favorites in their order, a shortcut or the count are about the whole history, so they are
@@ -213,15 +200,14 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
         if (favoriteDrag.active) favoriteDrag.finish(settle)
         searching = true
         focusSearch = true
-        // The field comes as the first item, so the list goes to it wherever it was scrolled to.
-        listState.requestScrollToItem(0)
+        // The field comes as the first item, so the list glides up to it wherever it was scrolled to.
+        toField++
     }
 
     fun closeSearch() {
         searching = false
         focusSearch = false
         query.clearText()
-        applied = ""
         focusManager.clearFocus()
     }
 
@@ -291,22 +277,23 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
                             },
                             shapes = IconButtonDefaults.toggleableShapes(),
                         ) {
-                            Icon(painterResource(R.drawable.ic_search), stringResource(R.string.search), Modifier.size(SEARCH_ICON))
+                            Icon(painterResource(R.drawable.ic_search), stringResource(R.string.search))
                         }
                     }
                     // Importing into an empty history is as useful as exporting a full one, so this
                     // button always shows. Its menu opens from the box around it, which anchors the menu.
                     Box {
-                        var transferMenu by remember { mutableStateOf(false) }
-                        IconButton(onClick = { haptics.tap(); transferMenu = true }, shapes = IconButtonDefaults.shapes()) {
-                            Icon(painterResource(R.drawable.ic_import_export), stringResource(R.string.history_transfer), Modifier.size(TRANSFER_ICON))
+                        var menu by remember { mutableStateOf(false) }
+                        IconButton(onClick = { haptics.tap(); menu = true }, shapes = IconButtonDefaults.shapes()) {
+                            Icon(painterResource(R.drawable.ic_more_vert), stringResource(R.string.entry_more))
                         }
-                        HistoryTransferMenu(vm, messages, expanded = transferMenu, onDismiss = { transferMenu = false })
-                    }
-                    BarAction(visible = recent.isNotEmpty(), fade = barFade, resize = barResize) {
-                        IconButton(onClick = { haptics.tap(); vm.show(HistoryDialog.Clear) }, shapes = IconButtonDefaults.shapes()) {
-                            Icon(painterResource(R.drawable.ic_delete_sweep), stringResource(R.string.history_clear))
-                        }
+                        HistoryMenu(
+                            vm = vm,
+                            messages = messages,
+                            expanded = menu,
+                            clearable = recent.isNotEmpty(),
+                            onDismiss = { menu = false },
+                        )
                     }
                 },
                 scrollBehavior = scrollBehavior,
@@ -375,12 +362,20 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
                     // The keyboard the search field opens covers the navigation bar, so the last
                     // entries can be scrolled above whichever of the two reaches higher.
                     val keyboard = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
+                    val covered = maxOf(padding.calculateBottomPadding(), keyboard)
                     val listPadding = PaddingValues(
                         start = padding.calculateStartPadding(layoutDirection) + 16.dp,
                         end = padding.calculateEndPadding(layoutDirection) + 16.dp,
                         top = padding.calculateTopPadding(),
-                        bottom = maxOf(padding.calculateBottomPadding(), keyboard) + 24.dp,
+                        bottom = covered + 24.dp,
                     )
+                    // A search that matches nothing centres its empty state in what the field leaves
+                    // in sight, which follows the keyboard frame by frame as it opens and closes.
+                    var fieldHeight by remember { mutableIntStateOf(0) }
+                    val belowField = (
+                        maxHeight - padding.calculateTopPadding() - covered -
+                            with(density) { fieldHeight.toDp() } - ListItemDefaults.SegmentedGap
+                        ).coerceAtLeast(0.dp)
                     LazyColumn(
                         state = listState,
                         // Drawn behind every row, as the tiles' zone is behind every tile, so the rows
@@ -401,12 +396,14 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
                                     query = query,
                                     takeFocus = focusSearch,
                                     onFocused = { focusSearch = false },
-                                    modifier = animateRow(itemsMove),
+                                    modifier = animateRow(itemsMove)
+                                        .onSizeChanged { fieldHeight = it.height }
+                                        .padding(top = SEARCH_FIELD_TOP),
                                 )
                                 HistoryItem.NoMatch -> EmptyState(
                                     icon = R.drawable.ic_search_off,
                                     title = stringResource(R.string.history_no_match),
-                                    modifier = animateRow(itemsMove).fillParentMaxWidth().padding(top = NO_MATCH_TOP),
+                                    modifier = animateRow(itemsMove).fillParentMaxWidth().heightIn(min = belowField),
                                 )
                                 HistoryItem.FavoritesHeader -> FavoritesHeader(
                                     operations = magnetic.operations,

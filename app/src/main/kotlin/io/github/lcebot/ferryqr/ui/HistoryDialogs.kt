@@ -6,6 +6,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenuGroup
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -18,6 +20,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -106,14 +109,21 @@ internal fun DamagedHistoryDialog(vm: HistoryViewModel, show: Boolean, message: 
 }
 
 /**
- * The menu of the top bar's import and export button, in the grouped expressive style of an entry's
- * menu, opening below the button while [expanded]. Either item goes to DocumentsUI at once. A file
- * picked for importing is read first, and the history changes only once the dialog that then shows
- * how many entries it holds is confirmed; [messages] tell how the rest went. Composed while the menu
- * is closed too, as a file picked arrives once it has closed.
+ * The menu of the top bar's more button, in the grouped expressive style of an entry's menu, opening
+ * below the button while [expanded]: importing and exporting, then clearing the history while it is
+ * [clearable], apart as the one that destroys. Importing and exporting go to DocumentsUI at once. A
+ * file picked for importing is read first, and the history changes only once the dialog that then
+ * shows how many entries it holds is confirmed; [messages] tell how the rest went. Composed while the
+ * menu is closed too, as a file picked arrives once it has closed.
  */
 @Composable
-internal fun HistoryTransferMenu(vm: HistoryViewModel, messages: HistoryMessages, expanded: Boolean, onDismiss: () -> Unit) {
+internal fun HistoryMenu(
+    vm: HistoryViewModel,
+    messages: HistoryMessages,
+    expanded: Boolean,
+    clearable: Boolean,
+    onDismiss: () -> Unit,
+) {
     val context = LocalContext.current
     val haptics = rememberHaptics()
     val scope = rememberCoroutineScope()
@@ -137,14 +147,29 @@ internal fun HistoryTransferMenu(vm: HistoryViewModel, messages: HistoryMessages
                 haptics.tap()
                 importFile.launch(IMPORT_TYPES)
             },
-            MenuEntry(R.string.history_export, R.drawable.ic_file_save) {
+            MenuEntry(R.string.history_export, R.drawable.ic_file_export) {
                 haptics.tap()
                 export()
             },
         )
-        DropdownMenuGroup(shapes = MenuDefaults.groupShape(0, 1)) {
+        val groups = if (clearable) 2 else 1
+        DropdownMenuGroup(shapes = MenuDefaults.groupShape(0, groups)) {
             items.forEachIndexed { index, item ->
                 MenuRow(item, MenuDefaults.itemShape(index, items.size).shape, onDismiss)
+            }
+        }
+        if (clearable) {
+            Spacer(Modifier.height(MenuDefaults.GroupSpacing))
+            DropdownMenuGroup(shapes = MenuDefaults.groupShape(1, groups)) {
+                MenuRow(
+                    MenuEntry(R.string.history_clear, R.drawable.ic_delete_sweep) {
+                        haptics.tap()
+                        vm.show(HistoryDialog.Clear)
+                    },
+                    MenuDefaults.itemShape(0, 1).shape,
+                    onDismiss,
+                    destructive = true,
+                )
             }
         }
     }

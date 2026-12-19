@@ -239,7 +239,14 @@
     <string name="auto_copy_desc">When the content of a code cannot be opened or ferried, it is copied to the clipboard.</string>
     <string name="settings_keep_title">Keep in history</string>
     <string name="settings_keep_intro">These may hold sensitive information. Those checked are kept in history after a scan, while codes without sensitive information are always kept.</string>
-    <string name="settings_keep_none">None</string>
+    <string name="settings_keep_all">All kept</string>
+    <string name="settings_keep_except">All kept except %1$s</string>
+    <string name="settings_keep_no_sensitive">No sensitive information kept</string>
+    <string name="keep_left_wifi_password">Wi-Fi password</string>
+    <string name="keep_left_boarding_pass">boarding pass</string>
+    <string name="keep_left_esim">eSIM activation code</string>
+    <string name="keep_left_passkey">passkey</string>
+    <string name="keep_left_otp">two-factor key</string>
     <string name="settings_favorite_layout">Layout</string>
     <string name="favorite_layout_list">List</string>
     <string name="favorite_layout_tiles">Tiles</string>
@@ -267,7 +274,6 @@
     <string name="history_damaged_discard">Discard</string>
     <string name="history_damaged_exported">Original history file exported</string>
     <string name="history_damaged_export_failed">Could not export the history file</string>
-    <string name="history_transfer">Import and export</string>
     <string name="history_import_merge">Merge</string>
     <string name="history_import_replace">Replace</string>
     <string name="history_export">Export</string>

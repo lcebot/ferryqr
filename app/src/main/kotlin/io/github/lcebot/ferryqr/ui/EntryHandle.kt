@@ -116,7 +116,7 @@ internal class EntryHandle(
 
     /** Returns once the composition this handle was made in has left, at once if it has already. */
     suspend fun awaitLeft() {
-        snapshotFlow { composed.value }.first { !it }
+        val _ = snapshotFlow { composed.value }.first { !it }
     }
 }
 
