@@ -122,23 +122,12 @@ import io.github.lcebot.ferryqr.history.FavoriteShortcuts
 import io.github.lcebot.ferryqr.history.HistoryDays
 import io.github.lcebot.ferryqr.history.HistoryEntry
 import java.time.LocalDate
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 
 /** Space over the search field, which keeps it off the title row once the top bar has collapsed. */
 private val SEARCH_STRIP_TOP = 8.dp
 
 /** Space under the search field, between it and the content scrolling beneath the top bar. */
 private val SEARCH_STRIP_BOTTOM = 16.dp
-
-/**
- * How long closing the search waits for the keyboard to be down before the field goes anyway, for
- * a keyboard that never reports going.
- */
-private const val KEYBOARD_DOWN_TIMEOUT_MS = 1000L
 
 /** What the history page shows below its top bar. */
 private enum class HistoryContent { LOADING, EMPTY, LIST }
@@ -193,10 +182,16 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
     // into a page made again.
     var focusSearch by remember { mutableStateOf(false) }
     val searchShown = searching && count > 0
-    // What the search finds starts at the top of the list, so each change to the query brings the
-    // list back there. Opening the search leaves the list where it was, as the field stands above it.
+    // What the search finds starts at the top of the list, so each change to the query made while
+    // searching brings the list back there. Opening the search leaves the list where it was, as the
+    // field stands above it, even as it clears the query the search before left.
     LaunchedEffect(query, listState) {
-        snapshotFlow { query.text.toString().trim() }.drop(1).collect { listState.requestScrollToItem(0) }
+        var before: Pair<String, Boolean>? = null
+        snapshotFlow { query.text.toString().trim() to searching }.collect { now ->
+            val was = before
+            before = now
+            if (was != null && was.second && now.second && was.first != now.first) listState.requestScrollToItem(0)
+        }
     }
     // The entries the page lists: those the search matches while it has a query, else all of them.
     // Favorites in their order, a shortcut or the count are about the whole history, so they are
@@ -215,42 +210,25 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
     // Back leaves reordering before it leaves the page, as Done does; each move was kept as it was made.
     BackHandler(enabled = favoriteDrag.active) { favoriteDrag.finish(settle) }
 
-    // The closing of the search while it waits for the keyboard to be down, which the search button
-    // already shows as closed.
-    var closing by remember { mutableStateOf<Job?>(null) }
-    val keyboardInsets = WindowInsets.ime
-    val density = LocalDensity.current
-
     fun openSearch() {
         // A search lists only some of the favorites, which cannot be put in order among the others,
         // so reordering ends with each move kept, as Done ends it.
         if (favoriteDrag.active) favoriteDrag.finish(settle)
-        closing?.cancel()
-        closing = null
+        // The query of the search before is cleared here, while no field shows it, rather than as
+        // that search closed: changing a field's text as its focus goes makes the keyboard stumble
+        // on its way down (b/261632544), which Material's own search bar works around too.
+        query.clearText()
         searching = true
         focusSearch = true
     }
 
     fun closeSearch() {
-        if (!searching || closing != null) return
+        searching = false
         focusSearch = false
         focusManager.clearFocus()
-        // The field leaves with the strip, and its input with it, which would cut the keyboard off
-        // as it slides down, so the strip folds away only once the keyboard is down.
-        closing = scope.launch {
-            try {
-                val _ = withTimeoutOrNull(KEYBOARD_DOWN_TIMEOUT_MS) {
-                    snapshotFlow { keyboardInsets.getBottom(density) }.first { it == 0 }
-                }
-                searching = false
-                query.clearText()
-            } finally {
-                closing = null
-            }
-        }
     }
 
-    BackHandler(enabled = searching && closing == null) { closeSearch() }
+    BackHandler(enabled = searching) { closeSearch() }
 
     // The search goes with the last entry, as its button does.
     val empty = lists != null && count == 0
@@ -312,7 +290,7 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
                         // Checked while the search field shows, which the same button closes again.
                         BarAction(visible = count > 0, fade = barFade, resize = barResize) {
                             IconToggleButton(
-                                checked = searchShown && closing == null,
+                                checked = searchShown,
                                 onCheckedChange = { on ->
                                     haptics.toggle(on)
                                     if (on) openSearch() else closeSearch()
@@ -374,6 +352,7 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
                 HistoryContent.LIST -> BoxWithConstraints(Modifier.fillMaxSize()) {
                     val groups = listed?.days.orEmpty()
                     val shownFavorites = listed?.favorites.orEmpty()
+                    val density = LocalDensity.current
                     val available = constraints.maxWidth - with(density) {
                         (padding.calculateStartPadding(layoutDirection) + padding.calculateEndPadding(layoutDirection) + 32.dp).roundToPx()
                     }
@@ -820,9 +799,9 @@ private fun SearchStrip(
 
 /**
  * The search field: Material's search bar input field, whose container [modifier] draws, with a
- * button that clears [query] while it holds text. It takes the focus and opens the keyboard as it comes while
- * [takeFocus], then says so through [onFocused]. The keyboard's search key only puts the keyboard
- * away, since the list follows the query as it is typed.
+ * button that clears [query] while it holds text. It takes the focus and opens the keyboard as it
+ * comes while [takeFocus], then says so through [onFocused]. The keyboard's search key only puts the
+ * keyboard away, since the list follows the query as it is typed.
  */
 @Composable
 private fun HistorySearchField(
