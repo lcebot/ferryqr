@@ -59,7 +59,7 @@ import kotlinx.coroutines.withContext
 
 /**
  * A result card in a sheet of its own, which shows what the card's actions report, and [messages]
- * about the card from outside it. [onClosed] follows once the sheet has closed, dismissed or after
+ * about the card from outside it. The card notes [seenBefore], when its code was scanned before. [onClosed] follows once the sheet has closed, dismissed or after
  * another app took over. Once [closing], the sheet slides away as when dismissed, for a close asked
  * from outside it.
  */
@@ -68,6 +68,7 @@ fun ResultSheet(
     card: ResultCard,
     closing: Boolean = false,
     messages: Flow<String> = emptyFlow(),
+    seenBefore: String? = null,
     onClosed: (CloseReason) -> Unit,
 ) {
     CardSheet(onClosed = onClosed, messages = messages) { onAction, onMessage, onClose ->
@@ -77,6 +78,7 @@ fun ResultSheet(
             onAction = onAction,
             onMessage = onMessage,
             modifier = Modifier.verticalScroll(rememberScrollState()),
+            seenBefore = seenBefore,
         )
     }
 }
@@ -101,7 +103,8 @@ private data class Drawing(val bitmap: Bitmap, val type: CodeType, val code: Cod
  * keeps from the sheet's sides and bottom. A code drawn again in history can be drawn in another
  * format for the reader at hand, for as long as the card is open; the entry keeps the format it was
  * read in. [onMessage] shows what the code's toolbar reports. [above] is what the sheet shows over
- * the card, which an enlarged code leaves room for.
+ * the card, which an enlarged code leaves room for. [seenBefore], when the code was scanned before,
+ * joins the card's notes after its warnings.
  */
 @Composable
 fun ResultCardContent(
@@ -110,7 +113,11 @@ fun ResultCardContent(
     onMessage: (Int) -> Unit,
     modifier: Modifier = Modifier,
     above: Dp = 0.dp,
+    seenBefore: String? = null,
 ) {
+    val notes = remember(card.notes, seenBefore) {
+        card.notes.map { CardNote(it, warning = true) } + listOfNotNull(seenBefore?.let { CardNote(it, warning = false) })
+    }
     val original = remember(card.format) { CodeType.ofReaderName(card.format) }
     // Keyed on the content rather than the card, which is built again whenever an app's readiness
     // changes, so the format picked stays until another code is shown.
@@ -202,9 +209,9 @@ fun ResultCardContent(
         // Both are one item of the column, and each note carries the gap under it, so the gap above
         // the actions comes and goes with the notes, leaving with the last one as it fades rather
         // than before.
-        if (card.notes.isNotEmpty() || card.actions.isNotEmpty()) {
+        if (notes.isNotEmpty() || card.actions.isNotEmpty()) {
             Column {
-                CardNotes(card.notes, actionsBelow = card.actions.isNotEmpty())
+                CardNotes(notes, actionsBelow = card.actions.isNotEmpty())
                 CardActions(card.actions, onAction, Modifier.padding(top = 4.dp))
             }
         }

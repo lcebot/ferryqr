@@ -35,17 +35,18 @@ internal object NewScans {
     }
 
     /**
-     * Tells the sheet of the card for [source] that its code was scanned before, at [time], the time
-     * history gave as it recorded this scan, or nothing when it was not. Told after a copy, so the
-     * sheet shows it once the copy has been told.
+     * Notes on the card for [source] that its code was scanned before, at [time], the time history
+     * gave as it recorded this scan, or nothing when it was not. It is a fact about the content
+     * rather than news of something done, so it stays on the card among its notes instead of passing
+     * in a message.
      */
-    fun tellSeenBefore(app: Application, cards: CardHolder, source: CardSource.Read, time: Long?) {
-        if (time != null) cards.tell(seenBefore(app, time), source)
+    fun noteSeenBefore(app: Application, cards: CardHolder, source: CardSource.Read, time: Long?) {
+        if (time != null) cards.noteSeenBefore(seenBefore(app, time), source)
     }
 
     /**
-     * Tells that the code was scanned before, at [time], as [tellSeenBefore] does, for a scan that
-     * went straight on to another app. The toast goes through the application, since that app covers
+     * Tells that the code was scanned before, at [time], as [noteSeenBefore] notes it, for a scan
+     * that went straight on to another app and has no card. The toast goes through the application, since that app covers
      * or closes the screen the scan was made on.
      */
     fun toastSeenBefore(app: Application, time: Long?) {

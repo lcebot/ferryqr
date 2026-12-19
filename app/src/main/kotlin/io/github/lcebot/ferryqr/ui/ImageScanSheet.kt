@@ -96,6 +96,7 @@ fun ImageScanSheet(vm: ImageScanViewModel, onClose: () -> Unit) {
     // Read here rather than where the card shows, so the sheet keeps its one reading state until
     // the first card is ready.
     val card by vm.card.collectAsStateWithLifecycle()
+    val seenBefore by vm.seenBefore.collectAsStateWithLifecycle()
     val hasCard = scanned != null && (index != null || scanned.miniCrop != null)
     val shown = result.takeUnless { hasCard && card == null }
 
@@ -126,6 +127,7 @@ fun ImageScanSheet(vm: ImageScanViewModel, onClose: () -> Unit) {
                         onSelect = { picked -> selected = picked },
                         onAction = onAction,
                         onMessage = onMessage,
+                        seenBefore = seenBefore,
                     )
                 }
                 read is ImageScan.Read && read.miniCrop != null -> card?.let {
@@ -219,6 +221,7 @@ private fun CodesFound(
     onSelect: (Int) -> Unit,
     onAction: (CardAction) -> Unit,
     onMessage: (Int) -> Unit,
+    seenBefore: String?,
 ) {
     val haptics = rememberHaptics()
     // Measured, so an enlarged code leaves room for the chooser and its gap above the card.
@@ -234,7 +237,7 @@ private fun CodesFound(
                 onSelect(picked)
             }
         }
-        CardCrossfade(card = card, onAction = onAction, onMessage = onMessage, above = above)
+        CardCrossfade(card = card, onAction = onAction, onMessage = onMessage, above = above, seenBefore = seenBefore)
     }
 }
 
@@ -250,9 +253,10 @@ private fun MiniFound(card: ResultCard, onAction: (CardAction) -> Unit, onMessag
 }
 
 /**
- * [card] with [cardModifier], leaving room for [above] when its code is enlarged, crossfading into the next one while the sheet resizes to it. Keyed on
- * the code, so a card built again as an app becomes ready updates in place and keeps what was done
- * on it, while another code crossfades in. The card shown stays until the next one is ready.
+ * [card] with [cardModifier] and [seenBefore] among its notes, leaving room for [above] when its
+ * code is enlarged, crossfading into the next one while the sheet resizes to it. Keyed on the code,
+ * so a card built again as an app becomes ready updates in place and keeps what was done on it,
+ * while another code crossfades in. The card shown stays until the next one is ready.
  */
 @Composable
 private fun CardCrossfade(
@@ -261,6 +265,7 @@ private fun CardCrossfade(
     onMessage: (Int) -> Unit,
     cardModifier: Modifier = Modifier,
     above: Dp = 0.dp,
+    seenBefore: String? = null,
 ) {
     val fade = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
     val resize = MaterialTheme.motionScheme.defaultSpatialSpec<IntSize>()
@@ -270,7 +275,14 @@ private fun CardCrossfade(
         transitionSpec = { crossfadeResizing(fade, resize) },
         label = "image-card",
     ) { shown ->
-        ResultCardContent(card = shown, onAction = onAction, onMessage = onMessage, modifier = cardModifier, above = above)
+        ResultCardContent(
+            card = shown,
+            onAction = onAction,
+            onMessage = onMessage,
+            modifier = cardModifier,
+            above = above,
+            seenBefore = seenBefore,
+        )
     }
 }
 

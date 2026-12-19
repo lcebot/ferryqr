@@ -30,6 +30,7 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -47,6 +48,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LookaheadScope
 import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -60,6 +62,12 @@ import io.github.lcebot.ferryqr.dispatch.CardAction
 private val NOTE_GAP = 12.dp
 
 /**
+ * A note on a card: a [warning] about what its actions do, or a plain fact about its content, as
+ * that its code was scanned before.
+ */
+internal data class CardNote(val text: String, val warning: Boolean)
+
+/**
  * The card's notes, each with [NOTE_GAP] under it, so the gap above the card's actions comes and
  * goes with the notes; the one under the last note is left out when no [actionsBelow] follow. A
  * note that comes with a card built again fades in while the notes make room for it, and one that
@@ -67,7 +75,7 @@ private val NOTE_GAP = 12.dp
  * from the start.
  */
 @Composable
-internal fun CardNotes(notes: List<String>, actionsBelow: Boolean) {
+internal fun CardNotes(notes: List<CardNote>, actionsBelow: Boolean) {
     val fade = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
     // Clipped, so a note fading in is uncovered as the notes grow rather than drawn over the actions.
     // Nothing in a note has an edge of its own that the clip would cut off while they grow.
@@ -84,23 +92,24 @@ internal fun CardNotes(notes: List<String>, actionsBelow: Boolean) {
     ) {
         AppearingItems(
             notes,
-            keyOf = { it },
+            keyOf = { it.text },
             enter = fadeIn(fade),
             exit = fadeOut(fade),
             itemModifier = Modifier.padding(bottom = NOTE_GAP),
         ) { note, _ ->
+            val tone = if (note.warning) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
-                    painterResource(R.drawable.ic_warning),
+                    painterResource(if (note.warning) R.drawable.ic_warning else R.drawable.ic_history),
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.tertiary,
+                    tint = tone,
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    note,
+                    note.text,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.tertiary,
+                    color = tone,
                 )
             }
         }
@@ -186,9 +195,14 @@ internal fun CardActions(actions: List<CardAction>, onAction: (CardAction) -> Un
     // button inside out.
     val enter = fadeIn(fade) + scaleIn(scale, initialScale = APPEARING_SCALE)
     val exit = fadeOut(fade) + scaleOut(scale, targetScale = APPEARING_SCALE)
+    // In a card's sheet, the sheet's messages stand above these actions rather than over them.
+    val room = LocalMessageRoom.current
+    val roomKey = remember { Any() }
+    if (room != null) DisposableEffect(room) { onDispose { room.actionsGone(roomKey) } }
+    val reported = if (room == null) Modifier else Modifier.onGloballyPositioned { room.actionsAt(roomKey, it) }
     // A layout of its own around the scope, so the buttons move relative to the actions, and the
     // notes above them, which resize on their own spring, do not set them chasing it.
-    Box(modifier.fillMaxWidth()) {
+    Box(modifier.fillMaxWidth().then(reported)) {
         LookaheadScope {
             val moving = Modifier.animateBounds(this, boundsTransform = bounds)
             ActionLines(

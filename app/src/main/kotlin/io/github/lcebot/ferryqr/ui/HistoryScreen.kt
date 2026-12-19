@@ -171,11 +171,10 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
     // Only opening the search takes the focus and opens the keyboard, not the field coming back
     // into view or into a page made again.
     var focusSearch by remember { mutableStateOf(false) }
-    // Counts the searches opened, each sending the list up to the field once the field is among its items.
+    // Counts the searches opened, each sending the list up to the field once, which the list does
+    // where it holds the field among its items.
     var toField by remember { mutableIntStateOf(0) }
-    LaunchedEffect(toField) {
-        if (toField > 0) listState.animateScrollToItem(0)
-    }
+    var wentToField by remember { mutableIntStateOf(0) }
     val searchShown = searching && count > 0
     // The entries the page lists: those the search matches while it has a query, else all of them.
     // Favorites in their order, a shortcut or the count are about the whole history, so they are
@@ -357,6 +356,16 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
                     val hasFavorites = shownFavorites.isNotEmpty()
                     val pageItems = remember(historyItems, searchShown, hasFavorites, section, groups) {
                         historyItems.build(searchShown, hasFavorites, section, groups)
+                    }
+                    // Started from the list's own composition, which the page composes only as it
+                    // lays itself out, so the field is the first item by then. Started from the page,
+                    // the scroll would reach the item that was first before the field came, leaving
+                    // the field just above the view.
+                    LaunchedEffect(toField) {
+                        if (toField > wentToField) {
+                            wentToField = toField
+                            listState.animateScrollToItem(0)
+                        }
                     }
 
                     // The keyboard the search field opens covers the navigation bar, so the last

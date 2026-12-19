@@ -369,11 +369,13 @@ fun ScanScreen(vm: ScanViewModel, onOpenHistory: () -> Unit, onOpenGenerator: ()
         // turns, which for a routed code is its card already built.
         key(showing.source) {
             val shown by vm.card.collectAsStateWithLifecycle()
+            val seenBefore by vm.seenBefore.collectAsStateWithLifecycle()
             shown?.let { card ->
                 ResultSheet(
                     card = card,
                     closing = showing.closing,
                     messages = vm.cardMessages,
+                    seenBefore = seenBefore,
                     // The scanner has done its part once another app took over.
                     onClosed = { reason -> if (reason == CloseReason.HANDOFF) activity.finish() else vm.resume() },
                 )

@@ -152,6 +152,9 @@ class ImageScanViewModel(app: Application) : AndroidViewModel(app) {
     /** Messages about that card, for the sheet to show. */
     val cardMessages: Flow<String> = cards.messages
 
+    /** That the code of that card was scanned before, as a note for the card. */
+    val seenBefore: StateFlow<String?> = cards.seenBefore
+
     /** The image is read once per activity, so an activity made again shows the same result. */
     fun load(uri: Uri) {
         if (loaded) return
@@ -203,12 +206,12 @@ class ImageScanViewModel(app: Application) : AndroidViewModel(app) {
         val app = getApplication<Application>()
         val seenBefore = history.record(content)
         // The sheet never hands a code straight on, so its routing is worked out only for the copy,
-        // as the card works it out, and the code scanned before is always told on its card.
+        // as the card works it out, and the code scanned before is always noted on its card.
         viewModelScope.launch {
             NewScans.copy(app, source, cards) {
                 withContext(Dispatchers.Default) { Dispatcher.plan(FerryEnv(app), content, source.origin) }
             }
-            NewScans.tellSeenBefore(app, cards, source, seenBefore)
+            NewScans.noteSeenBefore(app, cards, source, seenBefore)
         }
     }
 }

@@ -128,6 +128,9 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     /** Messages about that card, for its sheet to show. */
     val cardMessages = cards.messages
 
+    /** That the code of that card was scanned before, as a note for the card. */
+    val seenBefore = cards.seenBefore
+
     /**
      * The confirmation on screen. Until it hands its code on, the phase stays [Phase.Scanning] and
      * the analyzer holds back.
@@ -408,7 +411,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         val source = effect.source.copy(tried = false)
         if (effect.source.tried) cards.show(source)
         move(Phase.Showing(source))
-        NewScans.tellSeenBefore(getApplication(), cards, source, effect.seenBefore)
+        NewScans.noteSeenBefore(getApplication(), cards, source, effect.seenBefore)
     }
 
     /**
@@ -439,7 +442,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     /**
      * The screen tried [effect]. Where it [launched] an app, the scan went straight on to it, so a
      * code scanned before says so in a toast, as the scanner goes. Otherwise no app took the code,
-     * so its card shows, telling there that it was scanned before, unless the scanner has moved on
+     * so its card shows, noting there that it was scanned before, unless the scanner has moved on
      * from it.
      */
     fun tried(effect: RouteEffect, launched: Boolean) {
@@ -447,7 +450,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
             NewScans.toastSeenBefore(getApplication(), effect.seenBefore)
         } else if (isCurrent(effect)) {
             move(Phase.Showing(effect.source))
-            NewScans.tellSeenBefore(getApplication(), cards, effect.source, effect.seenBefore)
+            NewScans.noteSeenBefore(getApplication(), cards, effect.source, effect.seenBefore)
         }
     }
 
