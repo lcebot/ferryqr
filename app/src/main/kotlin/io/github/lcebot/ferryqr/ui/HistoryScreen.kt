@@ -31,12 +31,10 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -76,6 +74,8 @@ import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -108,8 +108,10 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.unit.coerceAtLeast
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -128,6 +130,54 @@ private val SEARCH_STRIP_TOP = 8.dp
 
 /** Space under the search field, between it and the content scrolling beneath the top bar. */
 private val SEARCH_STRIP_BOTTOM = 16.dp
+
+/**
+ * The list's padding: the page's, with room at the sides, and at the bottom above whichever of the
+ * navigation bar and the keyboard the search field opens reaches higher, so the last entries can be
+ * scrolled above it. Each side is worked out as the list is laid out rather than as the page
+ * composes, from [page] and [keyboard], so neither the keyboard sliding nor the top bar resizing
+ * composes the page or its rows again on every frame. Android plays the keyboard's slide out on the
+ * app's own frames, so work that holds those frames up leaves the keyboard behind its curve, until
+ * it vanishes once its time runs out.
+ */
+@Stable
+private class ListPadding(
+    private val page: State<PaddingValues>,
+    private val keyboard: WindowInsets,
+    private val density: Density,
+) : PaddingValues {
+    /** How much of the bottom of the page the navigation bar or the keyboard covers. */
+    fun covered(): Dp = maxOf(page.value.calculateBottomPadding(), with(density) { keyboard.getBottom(this).toDp() })
+
+    override fun calculateTopPadding(): Dp = page.value.calculateTopPadding()
+
+    override fun calculateBottomPadding(): Dp = covered() + LIST_BOTTOM
+
+    override fun calculateLeftPadding(layoutDirection: LayoutDirection): Dp =
+        page.value.calculateLeftPadding(layoutDirection) + LIST_SIDE
+
+    override fun calculateRightPadding(layoutDirection: LayoutDirection): Dp =
+        page.value.calculateRightPadding(layoutDirection) + LIST_SIDE
+}
+
+/** The room the list keeps at each side, past the page's own padding. */
+private val LIST_SIDE = 16.dp
+
+/** The room the list keeps under its last entry, above the navigation bar or the keyboard. */
+private val LIST_BOTTOM = 24.dp
+
+/**
+ * At least as tall as what the top bar and the keyboard leave in sight of a list [viewport] pixels
+ * tall with [padding], so an empty state centred in it stays centred in what is in sight, following
+ * the keyboard frame by frame as it opens and closes. Worked out as the item is measured, as the
+ * list's padding is.
+ */
+private fun Modifier.fillInSight(viewport: Int, padding: ListPadding): Modifier = layout { measurable, constraints ->
+    val inSight = viewport - padding.calculateTopPadding().roundToPx() - padding.covered().roundToPx()
+    val minHeight = inSight.coerceIn(constraints.minHeight, constraints.maxHeight)
+    val placeable = measurable.measure(constraints.copy(minHeight = minHeight))
+    layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+}
 
 /** What the history page shows below its top bar. */
 private enum class HistoryContent { LOADING, EMPTY, LIST }
@@ -387,19 +437,12 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
                         historyItems.build(searchShown, hasFavorites, section, groups)
                     }
 
-                    // The keyboard the search field opens covers the navigation bar, so the last
-                    // entries can be scrolled above whichever of the two reaches higher.
-                    val keyboard = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
-                    val covered = maxOf(padding.calculateBottomPadding(), keyboard)
-                    val listPadding = PaddingValues(
-                        start = padding.calculateStartPadding(layoutDirection) + 16.dp,
-                        end = padding.calculateEndPadding(layoutDirection) + 16.dp,
-                        top = padding.calculateTopPadding(),
-                        bottom = covered + 24.dp,
-                    )
-                    // A search that matches nothing centres its empty state in what the top bar and the
-                    // keyboard leave in sight, following the keyboard frame by frame as it opens and closes.
-                    val inSight = (maxHeight - padding.calculateTopPadding() - covered).coerceAtLeast(0.dp)
+                    // Read by the list as it is laid out, so the keyboard sliding and the top bar
+                    // resizing move the list frame by frame without composing the page again.
+                    val pagePadding = rememberUpdatedState(padding)
+                    val keyboard = WindowInsets.ime
+                    val listPadding = remember(pagePadding, keyboard, density) { ListPadding(pagePadding, keyboard, density) }
+                    val viewport = constraints.maxHeight
                     LazyColumn(
                         state = listState,
                         // Drawn behind every row, as the tiles' zone is behind every tile, so the rows
@@ -419,7 +462,7 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
                                 HistoryItem.NoMatch -> EmptyState(
                                     icon = R.drawable.ic_search_off,
                                     title = stringResource(R.string.history_no_match),
-                                    modifier = animateRow(itemsMove).fillParentMaxWidth().heightIn(min = inSight),
+                                    modifier = animateRow(itemsMove).fillParentMaxWidth().fillInSight(viewport, listPadding),
                                 )
                                 HistoryItem.FavoritesHeader -> FavoritesHeader(
                                     operations = magnetic.operations,
