@@ -47,6 +47,10 @@ internal class Made(val type: CodeType, val generated: Generated, val drawing: C
  * The format is chosen from the content unless one is picked. The page keeps nothing else between
  * visits, so it starts with the last pick only when the settings ask for it, and records picks only
  * then.
+ *
+ * It lives in composition rather than in a view model, since the page keeps nothing between visits;
+ * the format chosen and whether the page took the clipboard are saved with the page's own state,
+ * which outlasts a recreation.
  */
 @Stable
 internal class GeneratorState(

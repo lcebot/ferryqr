@@ -298,10 +298,10 @@ private fun FavoriteSettings() {
                 colors = segmentColors(),
                 contentPadding = SETTING_ROW_PADDING,
                 supportingContent = {
-                    // The slider runs over the row counts, a stop for each count between the ends. While
-                    // held, its value indicator shows the value above the handle: a pill in the inverse
-                    // surface colours with the value centred in it, padded as Material's own slider
-                    // label is.
+                    // The slider runs over the row counts, a stop for each count between the ends.
+                    // Compose's slider draws no value indicator of its own, so while held this one
+                    // shows the value above the handle: a pill in the inverse surface colours with the
+                    // value centred in it, padded as Material's own slider label is.
                     val first = AppSettings.FOLDED_ROWS.first
                     val last = AppSettings.FOLDED_ROWS.last
                     val slider = remember {

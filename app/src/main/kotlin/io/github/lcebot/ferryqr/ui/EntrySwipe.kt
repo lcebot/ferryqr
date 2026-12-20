@@ -360,6 +360,9 @@ internal class EntrySwipe {
                         animateTo(0f, setup.settle)
                         acting = false
                     } else {
+                        // Coming back at the speed it was let go at, the entry may spring a little past
+                        // its place and briefly show what a swipe the other way reveals; the spring is
+                        // left to settle as it does rather than stopped at its place.
                         rejoin()
                         animateTo(0f, setup.settle, flung)
                     }

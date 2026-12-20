@@ -381,6 +381,7 @@ private fun FoundMarker(target: () -> Offset?, visible: Boolean) {
         modifier = Modifier.centeredOn(CameraOverlayStyle.markerSize.width) { position.value.value },
     ) {
         val haptics = rememberHaptics()
+        // Felt as the marker appears, which is what it tells of, rather than sent as an event.
         LaunchedEffect(Unit) { haptics.found() }
         CodeMarker(R.drawable.ic_check)
     }
@@ -406,6 +407,8 @@ private fun SuccessBadge(center: () -> Offset, fromMarker: Boolean, settled: Boo
 
     LaunchedEffect(Unit) {
         if (!plays) return@LaunchedEffect
+        // Felt as the badge pops rather than sent as an event, so the haptic lands with what it
+        // confirms; a badge composed settled has played it already.
         haptics.confirm()
         // Handed on once the spring has come to rest, which is when animateTo returns, so the badge
         // is seen settled before its code goes on.

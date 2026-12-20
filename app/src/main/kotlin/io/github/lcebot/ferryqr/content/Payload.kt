@@ -1,5 +1,10 @@
 package io.github.lcebot.ferryqr.content
 
+/**
+ * What a scanned code holds, by kind. Each concern, such as the card, the title or where the content
+ * goes, keeps its behaviour for every kind in an exhaustive `when` of its own rather than each kind
+ * carrying a rules object, so a new kind fails to compile wherever a concern has not decided for it.
+ */
 sealed interface Payload {
     /** The scanned content as shown to the user and copied to the clipboard. */
     val raw: String

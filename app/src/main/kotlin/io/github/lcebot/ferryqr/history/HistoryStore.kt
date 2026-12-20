@@ -165,7 +165,9 @@ class HistoryStore private constructor(private val context: Context) {
     /**
      * The history file as it was when it could not be read in full, kept aside so it can still be
      * exported for recovering what it held, until it is exported or let go. Saving goes on with the
-     * entries that could be read, so the app keeps working meanwhile.
+     * entries that could be read, so the app keeps working meanwhile. No other copy of history is
+     * kept, since one among the app's own files would be out of reach without root, so exporting is
+     * how what history holds leaves the app.
      */
     private val unreadable = File(context.filesDir, "history.unreadable.json")
 

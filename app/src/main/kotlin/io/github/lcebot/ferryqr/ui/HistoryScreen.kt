@@ -723,6 +723,9 @@ private fun DayHeader(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    // Named against today as the header is composed, which midnight does not bring about, so a page
+    // left open overnight keeps the day before as today until it is composed again; that is rare
+    // enough not to need a timer.
     val label = when (HistoryDays.name(day)) {
         DayName.TODAY -> stringResource(R.string.history_today)
         DayName.YESTERDAY -> stringResource(R.string.history_yesterday)

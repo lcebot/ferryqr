@@ -34,8 +34,8 @@ private const val FALLBACK_ON_CONTAINER = 0xFF21005D.toInt()
 /**
  * Offers the favorites the user chose as app shortcuts, ranked in the order of the favorites, which
  * the launcher shows them in, whenever each became a shortcut. Shortcuts the user dragged onto the
- * home screen cannot be removed by the app, so pinned shortcuts to entries that are not favorites
- * are disabled, and the system explains why when one is tapped.
+ * home screen cannot be removed by the app, so pinned shortcuts whose id names no favorite are
+ * disabled, and the system explains why when one is tapped.
  */
 object FavoriteShortcuts {
 

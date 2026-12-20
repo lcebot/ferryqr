@@ -87,8 +87,10 @@ internal enum class KnownLink(
     MEITUAN_OTHER(web(WEB, domains("meituan.com", "meituan.net", "mobike.com")), OpenInApps.MEITUAN, R.string.app_meituan),
 
     // Xiaomi apps reached through private intents that no generic link resolution can find. Sign-in
-    // codes come from the regional hosts of Xiaomi's account service, such as c3 or sgp. The apps are
-    // handed the link as it opens, so only what follows the host has to be written as they print it.
+    // codes come from the regional hosts of Xiaomi's account service, such as c3 or sgp, and every
+    // host under account.xiaomi.com is Xiaomi's own, so any of them is taken rather than a list of
+    // the regions known. The apps are handed the link as it opens, so only what follows the host has
+    // to be written as they print it.
     XIAOMI_LOGIN(
         web(HTTPS, under("account.xiaomi.com"), "/longPolling/login\\?.*", caseSensitive = true),
         Xiaomi.ACCOUNT, R.string.title_xiaomi_login,

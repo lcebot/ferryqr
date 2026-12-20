@@ -212,7 +212,8 @@ object Cards {
      * [FerryEnv.apps] finds them: straight to the only one, and through a menu at its button when
      * there are several, so content such as an activation code never goes to an app unasked. With
      * none there is no action, so the card leads with what can still be done. [result] is what
-     * opening an app means for the card.
+     * opening an app means for the card. Any app that declares the purpose takes part, the system's
+     * own or not, since the menu leaves the choice to the user.
      */
     internal fun appsAction(
         @StringRes label: Int,

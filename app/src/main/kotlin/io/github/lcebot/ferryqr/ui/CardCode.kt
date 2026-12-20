@@ -232,18 +232,19 @@ internal fun CodeImage(
 }
 
 /**
- * Where FerryQR shows a code it drew: on a result card and on the create page. With room for it, the
- * slot shows [content], the code with its hint, given the [taps] that go on the code and the [place]
- * that goes on what the full-window view grows out of. When the code's shorter [side] would come
- * under [MIN_CODE_SIDE], as on the create page with the keyboard up, a button takes their place, and
- * the two fade into each other while the slot springs to the new size. A tap on the code runs
- * [onTap], or opens the code over the whole window without one; a tap on the button always opens
- * it, growing out of the button. A long press on the code runs [onChangeFormat], when given, and the
- * button takes none, since opening the code is all it does. Without a
- * [code], as before the create page has made one, nothing takes a tap, and with too little room the
- * slot shows nothing until there is a code to open. A [long] code, a barcode or a PDF417, is shown
- * level over the whole window. The taps on the code clip their ripple to [shape] and are announced
- * with [tapLabel].
+ * Where FerryQR shows a code it drew: on a result card and on the create page. With room for it,
+ * the slot shows [content], the code with its hint, given the [taps] that go on the code and the
+ * [place] that goes on what the full-window view grows out of. [side] is the shorter side of the
+ * room the slot gives a code rather than of the code drawn in it, so a flat barcode in ample room
+ * still shows. When [side] would come under [MIN_CODE_SIDE], as on the create page with the
+ * keyboard up, a button takes their place, and the two fade into each other while the slot springs
+ * to the new size. A tap on the code runs [onTap], or opens the code over the whole window without
+ * one; a tap on the button always opens it, growing out of the button. A long press on the code
+ * runs [onChangeFormat], when given, and the button takes none, since opening the code is all it
+ * does. Without a [code], as before the create page has made one, nothing takes a tap, and with too
+ * little room the slot shows nothing until there is a code to open. A [long] code, a barcode or a
+ * PDF417, is shown level over the whole window. The taps on the code clip their ripple to [shape]
+ * and are announced with [tapLabel].
  */
 @Composable
 internal fun CodeSlot(

@@ -74,7 +74,8 @@ internal const val TILES_GROUP = "favorites:tiles"
  * places, and come and go fading and growing or shrinking, on the theme's motion. [namesOf] gives
  * the names the history lists show an entry by, as each tile shows it.
  * A tile let go glides into its place on the spec [settleSpec] gives then, the one the rows of the
- * same [session] glide on.
+ * same [session] glide on. Material 3 has no component for tiles, so each tile is a list item,
+ * placed as [arrangeTiles] lays it out.
  */
 @Composable
 internal fun FavoriteTiles(

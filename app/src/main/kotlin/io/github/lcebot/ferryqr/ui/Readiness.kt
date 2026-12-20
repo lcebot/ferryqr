@@ -22,7 +22,9 @@ import kotlinx.coroutines.launch
  * LSPosed, or from an app that restarted, the scope may have changed, and an app may have been
  * installed or removed, or a default browser chosen, meanwhile. [alsoRead] runs on each of those
  * returns as well, after the installed apps are let go and alongside the framework's answer, for
- * what else the screen reads.
+ * what else the screen reads. Each screen that offers apps asks on its own return rather than one
+ * observer asking for the whole process, since only those screens read the answer, and each needs
+ * it as it comes back.
  */
 @Composable
 internal fun RefreshAppFactsOnResume(alsoRead: suspend () -> Unit = {}) {

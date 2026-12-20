@@ -53,6 +53,10 @@ object CodeExport {
 
     private fun exported(code: Bitmap, picture: Boolean): Bitmap = if (picture) code else CodeGenerator.forExport(code)
 
+    /**
+     * Writes the code to [name] in the cache, over the last image of that name. The names are fixed,
+     * so the cache holds one image for each use and never needs pruning.
+     */
     private fun cached(context: Context, code: Bitmap, picture: Boolean, name: String): Uri {
         val dir = File(context.cacheDir, "qr").apply { mkdirs() }
         val file = File(dir, name)

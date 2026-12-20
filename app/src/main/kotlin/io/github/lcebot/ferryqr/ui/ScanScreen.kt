@@ -494,6 +494,10 @@ private fun ZoomPill(zoom: () -> Float, modifier: Modifier = Modifier) {
     }
 }
 
+/**
+ * The pill behind a label over the camera's picture. Material 3 has no component for a label over
+ * a camera view, so it is a plain surface in the overlay's colours.
+ */
 @Composable
 private fun PillSurface(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     Surface(

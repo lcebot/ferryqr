@@ -41,6 +41,7 @@ fun FerryTheme(seeThrough: Boolean = false, content: @Composable () -> Unit) {
 
 /**
  * Figures of one width, for a number that changes while it is read, so the text around it keeps
- * still as the digits change.
+ * still as the digits change. The font feature keeps the theme's own typeface, where a monospace
+ * family would set the number apart from the text around it.
  */
 fun TextStyle.withTabularFigures(): TextStyle = copy(fontFeatureSettings = "tnum")

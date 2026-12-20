@@ -319,7 +319,9 @@ fun CodeOverlay(
  * the area inside the border. A tall code is stretched from the rows holding the code, so the white
  * above and below it in the drawing does not grow with its bars or rows, and its border, by default
  * [CODE_BORDER], takes their place. A card that should [wrap] the code takes the code's own shape,
- * border included, at the largest size the area allows, rather than the area's whole size.
+ * border included, at the largest size the area allows, rather than the area's whole size. A tall
+ * code is its drawing stretched rather than drawn again at that height, since a long code's bars
+ * and rows read the same at any height and stretching them unsmoothed keeps their edges exact.
  *
  * Drawn larger than its pixels, a code keeps the edges of its modules sharp only unsmoothed, since
  * smoothing a few pixels per module across a whole screen blurs every edge; drawn smaller, smoothing

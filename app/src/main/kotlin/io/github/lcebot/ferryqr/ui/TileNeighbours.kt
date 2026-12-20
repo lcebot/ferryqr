@@ -22,7 +22,8 @@ private const val NEIGHBOUR_STEPS = 3
  * their neighbours two, and so on to [NEIGHBOUR_STEPS]. A tile leans by [NEAR_TILE_SHARE], less by
  * [VERTICAL_SHARE] for each edge above or below crossed on the way to it, and by [NEIGHBOUR_DECAY]
  * for each step past the first, along whichever way pulls it most. What the swipe shows behind the
- * pulled tile leans as a tile beside it does.
+ * pulled tile leans as a tile beside it does rather than by a share of its own, so it keeps pace
+ * with the tile ahead of it in the way the finger goes and never slides under it.
  *
  * Tiles in a row lean the same way, so a tile ahead of another in the way the finger goes, leaning
  * less, would close the gap between them and run into it. Along each row in the way the finger

@@ -476,7 +476,9 @@ internal fun rememberFavoriteGrip(
  * last one lifts or the gesture is cut off, as when the mode it started in ends under the finger or
  * the row or tile leaves, and what the grip holds is always set down then. Only the grip that
  * picked the favorite up moves it, so a second finger on another favorite while one is held takes
- * nothing over. [onDragged] runs as the favorite starts being dragged rather than only held.
+ * nothing over. [onDragged] runs as the favorite starts being dragged rather than only held. The
+ * clickable alone recognises the long press, so its haptic plays once and the release after it
+ * never lands as a tap; this only follows the finger from there.
  */
 @Composable
 internal fun Modifier.favoriteHold(grip: FavoriteGrip?, onDragged: () -> Unit = {}): Modifier {
