@@ -10,6 +10,7 @@ import androidx.activity.compose.setContent
 import androidx.core.content.IntentCompat
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import io.github.lcebot.ferryqr.dispatch.CardSource
@@ -110,29 +111,53 @@ sealed interface ImageScan {
  */
 class SheetCode(val code: PickCode, val thumbnail: Bitmap?, val crop: Bitmap?)
 
-class ImageScanViewModel(app: Application) : AndroidViewModel(app) {
+/**
+ * The image sheet's view model. What the scan itself did is kept in [saved], so a sheet brought back
+ * after its process was let go, as from the recent apps, shows the same cards, and neither records
+ * nor copies the image's codes a second time, nor plays the reading again.
+ */
+class ImageScanViewModel(app: Application, private val saved: SavedStateHandle) : AndroidViewModel(app) {
 
     private val stills = StillReader(app)
     private val history = HistoryStore.get(app)
     private var loaded = false
 
     /**
-     * The content of the code shown last, null for a mini program code only located, which a
-     * recreated activity shows again, as after a change of theme or language, without recording it twice.
+     * When the image was read, which dates its codes as the time of a scan dates a code read by the
+     * camera, or 0 before it first was.
      */
-    private var recorded: ReadContent? = null
+    private var scannedAt: Long
+        get() = saved[SCANNED_AT] ?: 0L
+        set(value) {
+            saved[SCANNED_AT] = value
+        }
 
     /**
-     * Whether a code of the image was recorded already. Only the first is a new scan; switching to
-     * another code of the same image records it as opening it would.
+     * The code shown last, see [keyOf], null for a mini program code only located, which a sheet
+     * made again shows again without recording it twice.
      */
-    private var scanned = false
+    private var shown: String?
+        get() = saved[SHOWN]
+        set(value) {
+            saved[SHOWN] = value
+        }
 
-    /** When history last held the code [recorded] before this image's scan, for its card to note. */
-    private var seenBefore: Long? = null
+    /**
+     * The first code of the image that was recorded, see [keyOf]. Only that one is a new scan;
+     * switching to another code of the same image records it as opening it would.
+     */
+    private var first: String?
+        get() = saved[FIRST]
+        set(value) {
+            saved[FIRST] = value
+        }
 
-    /** When the image was read, which dates its codes as the time of a scan dates a code read by the camera. */
-    private var scannedAt = 0L
+    /** When history last held [first] before this image's scan, which its card notes whenever it shows. */
+    private var firstSeen: Long?
+        get() = saved[FIRST_SEEN]
+        set(value) {
+            saved[FIRST_SEEN] = value
+        }
 
     /** Null while the image is still being read. */
     private val _result = MutableStateFlow<ImageScan?>(null)
@@ -161,11 +186,12 @@ class ImageScanViewModel(app: Application) : AndroidViewModel(app) {
         loaded = true
         viewModelScope.launch {
             val scan = stills.read(uri)
-            scannedAt = System.currentTimeMillis()
+            val firstTime = scannedAt == 0L
+            if (firstTime) scannedAt = System.currentTimeMillis()
             // Cutting the thumbnails and crops from the image takes a moment, so it stays off the main thread.
             val read = withContext(Dispatchers.Default) { ImageScan.of(scan) }
             _result.value = read
-            _outcomes.send(read)
+            if (firstTime) _outcomes.send(read)
         }
     }
 
@@ -180,32 +206,34 @@ class ImageScanViewModel(app: Application) : AndroidViewModel(app) {
     fun show(scan: ImageScan.Read, index: Int?) {
         val code = index?.let { scan.codes[it] }
         val content = code?.code?.content
-        val fresh = code != null && content != recorded
-        val first = fresh && content != null && !scanned
+        val key = content?.let(::keyOf)
+        val fresh = code != null && key != shown
+        val newScan = fresh && content != null && first == null
         if (fresh) {
-            recorded = content
-            seenBefore = content?.let(::record)
+            shown = key
+            if (content != null) {
+                val seen = history.record(content)
+                if (newScan) {
+                    first = key
+                    firstSeen = seen
+                }
+            }
         }
         val source = when {
-            content != null -> CardSource.Read(content, Origin.IMAGE, scannedAt, seenBefore = seenBefore)
+            // The first code's card says when it was seen before each time it shows, so its source
+            // is the same whichever code was shown in between.
+            content != null -> {
+                CardSource.Read(content, Origin.IMAGE, scannedAt, seenBefore = firstSeen.takeIf { key == first })
+            }
             code != null -> code.crop?.let { CardSource.LocatedMini(it, Origin.IMAGE) }
             else -> scan.miniCrop?.let { CardSource.LocatedMini(it, Origin.IMAGE) }
         }
         cards.show(source, keep = true)
-        if (first && source is CardSource.Read) copy(source)
+        if (newScan && source is CardSource.Read) copy(source)
     }
 
-    /**
-     * Records [content] as its card is asked for, and returns when history last held it before, only
-     * for the image's first code: that is the new scan the image brings, and switching to another
-     * code records it as opening it would.
-     */
-    private fun record(content: ReadContent): Long? {
-        val seen = history.record(content)
-        if (scanned) return null
-        scanned = true
-        return seen
-    }
+    /** [content] as it is kept in [saved], telling apart content as [ReadContent] does. */
+    private fun keyOf(content: ReadContent): String = content.format + "\u0000" + content.text
 
     /**
      * Copies the content of [source], the image's first code, where the settings ask for it. The
@@ -221,3 +249,8 @@ class ImageScanViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 }
+
+private const val SCANNED_AT = "scannedAt"
+private const val SHOWN = "shown"
+private const val FIRST = "first"
+private const val FIRST_SEEN = "firstSeen"

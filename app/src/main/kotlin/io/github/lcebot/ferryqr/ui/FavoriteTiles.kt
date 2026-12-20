@@ -213,7 +213,6 @@ private fun TileSlot(
     val earlier = stringResource(R.string.favorite_move_earlier)
     val later = stringResource(R.string.favorite_move_later)
     val touch = handle.touch
-    val menu = handle.menu
     SwipeableEntry(
         handle,
         Modifier.graphicsLayer {
@@ -233,17 +232,17 @@ private fun TileSlot(
             // Its menu, which it opens as it is lifted, closes as it is dragged.
             onLongClick = touch.unlessBusy {
                 if (!movable) {
-                    menu.expanded = true
+                    handle.openMenu()
                 } else if (handle.grip?.pickUp(touch, pressed = true) == true) {
                     onLift()
-                    menu.expanded = true
+                    handle.openMenu()
                 }
             },
             // Without a finger to drag with, the order changes a tile at a time, and a long press
             // opens the menu alone, as there is no finger to carry the tile.
             modifier = Modifier.semantics {
                 onLongClick(moreLabel) {
-                    menu.expanded = true
+                    handle.openMenu()
                     true
                 }
                 customActions = if (!movable) emptyList() else listOfNotNull(

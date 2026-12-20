@@ -110,14 +110,11 @@ internal class HistorySearch(
     }
 
     /**
-     * Runs [open], which opens an entry's card, once the keyboard is on its way down, and lets the
-     * field's focus go, so typing ends with a result picked, as in Material's search, and the
-     * keyboard does not come back as the card closes.
+     * Runs [open], which opens a window over the page, such as an entry's card or a menu, once the
+     * keyboard is on its way down, and lets the field's focus go, so typing ends as something is
+     * picked, as in Material's search, and the keyboard does not come back as the window closes.
      */
-    fun pick(open: () -> Unit) = keyboard.putAway(open)
-
-    /** Puts the keyboard away as an entry's menu opens over the page, as [pick] does for its card. */
-    fun leaveTyping() = keyboard.putAway()
+    fun afterKeyboard(open: () -> Unit) = keyboard.putAway(open)
 
     /** The field has taken the focus that opening the search asked for. */
     fun focused() {

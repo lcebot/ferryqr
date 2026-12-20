@@ -160,12 +160,12 @@ internal fun rememberLiftedInteraction(lifted: Boolean): MutableInteractionSourc
  * [topFavorite] is the content of the favorite at the top, which has nowhere higher to move.
  * [onNameAndFavorite] names an entry as it becomes a favorite, offered only while [namesFavorites]
  * is off, since favoriting asks for the name by itself while it is on. [onDelete] returns the id of
- * the undo session that holds the entry deleted, or 0 when none does. [onMenu] runs as an entry's
- * menu opens.
+ * the undo session that holds the entry deleted, or 0 when none does. [onMenu] runs what opens an
+ * entry's menu, once the page lets it open.
  */
 internal class EntryActions(
     val onOpen: (HistoryEntry) -> Unit,
-    val onMenu: () -> Unit,
+    val onMenu: (open: () -> Unit) -> Unit,
     val onFavorite: (HistoryEntry, Boolean) -> Unit,
     val namesFavorites: Boolean,
     val onNameAndFavorite: (HistoryEntry) -> Unit,
@@ -267,14 +267,10 @@ internal fun SwipeableEntry(handle: EntryHandle, modifier: Modifier = Modifier, 
         ) {
             content()
         }
-        val opened = menu.expanded && handle.container.listed
-        LaunchedEffect(opened) {
-            if (opened) handle.actions.onMenu()
-        }
         EntryMenu(
             entry = handle.entry,
             at = { menu.at },
-            expanded = opened,
+            expanded = menu.expanded && handle.container.listed,
             onDismiss = { menu.expanded = false },
             actions = handle.actions,
         )

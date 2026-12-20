@@ -48,7 +48,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -155,8 +157,9 @@ internal fun KeepScreenOn() {
 
 /**
  * A code shown over the whole window on white, as large as the window lets it be. It grows out of
- * the code at [source], in window coordinates, and returns into it when closed by a tap or a back
- * gesture, which shrinks it as it goes.
+ * what stands for the code on the page, whose bounds in the window [source] gives, and returns into
+ * what stands for it as it closes, by a tap or a back gesture, which shrinks it as it goes; the two
+ * differ where the page changed beneath, as a button giving way to the code.
  *
  * A [long] code, a barcode or a PDF417, is shown level, one of the ways the settings offer to
  * enlarge it. The screen turns sideways while it shows, where the code is longest, and turns back
@@ -170,7 +173,7 @@ internal fun KeepScreenOn() {
 fun CodeOverlay(
     code: Bitmap,
     brighten: Boolean,
-    source: Rect?,
+    source: () -> Rect?,
     onDismiss: () -> Unit,
     long: Boolean,
 ) {
@@ -233,6 +236,11 @@ fun CodeOverlay(
         val spatial = MaterialTheme.motionScheme.slowSpatialSpec<Float>()
         val effects = MaterialTheme.motionScheme.slowEffectsSpec<Float>()
         var closing by remember { mutableStateOf(false) }
+        // Asked again as the code heads back, so it returns into what stands for it by then.
+        var home by remember { mutableStateOf(source()) }
+        fun headBack() {
+            home = source() ?: home
+        }
         LaunchedEffect(Unit) {
             launch { shown.animateTo(1f, effects) }
             growth.animateTo(1f, spatial)
@@ -240,6 +248,7 @@ fun CodeOverlay(
         fun close() {
             if (closing) return
             closing = true
+            headBack()
             scope.launch {
                 launch { growth.animateTo(0f, spatial) }
                 shown.animateTo(0f, effects)
@@ -250,6 +259,7 @@ fun CodeOverlay(
         // carrying it back to its source.
         PredictiveBackHandler(enabled = !closing) { events ->
             try {
+                headBack()
                 events.collect { event -> growth.snapTo(1f - BACK_SHRINK * event.progress) }
                 close()
             } catch (e: CancellationException) {
@@ -275,7 +285,7 @@ fun CodeOverlay(
                 val codeModifier = Modifier
                     .onGloballyPositioned { target = it.boundsInWindow() }
                     .graphicsLayer {
-                        val from = if (turning) null else source
+                        val from = if (turning) null else home
                         val to = target
                         if (from == null || to == null || to.width <= 0f) return@graphicsLayer
                         val p = growth.value
@@ -321,10 +331,12 @@ fun CodeOverlay(
  * [CODE_BORDER], takes their place. A card that should [wrap] the code takes the code's own shape,
  * border included, at the largest size the area allows, rather than the area's whole size. A tall
  * code is its drawing stretched rather than drawn again at that height, since a long code's bars
- * and rows read the same at any height and stretching them unsmoothed keeps their edges exact.
+ * and rows read the same at any height and stretching them keeps their edges exact.
  *
- * Drawn larger than its pixels, a code keeps the edges of its modules sharp only unsmoothed, since
- * smoothing a few pixels per module across a whole screen blurs every edge; drawn smaller, smoothing
+ * Drawn larger than its pixels, a code keeps the edges of its modules sharp, since smoothing a few
+ * pixels per module across a whole screen blurs every edge. From Android 13 it is drawn as
+ * [SharpCode] samples it, so it also moves and scales smoothly by fractions of a pixel, as the
+ * sheet under predictive back does; below that it is drawn unsmoothed. Drawn smaller, smoothing
  * keeps thin modules from dropping out. A [picture], a photographed code or one drawn with curves at
  * a size of its own, has no modules a pixel wide to keep sharp, so it is smoothed at any size.
  *
@@ -375,17 +387,25 @@ internal fun PlainCode(
                 // Whether a code is smoothed follows how wide its modules are drawn, which for a
                 // tall code is its scale across, as it is stretched only in height.
                 val scale = shown.width / image.width
-                drawImage(
-                    image = image,
-                    srcOffset = IntOffset(0, rows.first),
-                    srcSize = IntSize(image.width, rows.last - rows.first + 1),
-                    dstOffset = IntOffset(
-                        ((size.width - shown.width) / 2).roundToInt(),
-                        ((size.height - shown.height) / 2).roundToInt(),
-                    ),
-                    dstSize = IntSize(shown.width.roundToInt(), shown.height.roundToInt()),
-                    filterQuality = if (!picture && scale >= 1f) FilterQuality.None else FilterQuality.Medium,
-                )
+                val left = ((size.width - shown.width) / 2).roundToInt()
+                val top = ((size.height - shown.height) / 2).roundToInt()
+                val width = shown.width.roundToInt()
+                val height = shown.height.roundToInt()
+                val rowCount = rows.last - rows.first + 1
+                if (sharpCodes && !picture && scale >= 1f) {
+                    drawIntoCanvas {
+                        SharpCode.draw(it.nativeCanvas, code, rows.first, rowCount, left, top, width, height)
+                    }
+                } else {
+                    drawImage(
+                        image = image,
+                        srcOffset = IntOffset(0, rows.first),
+                        srcSize = IntSize(image.width, rowCount),
+                        dstOffset = IntOffset(left, top),
+                        dstSize = IntSize(width, height),
+                        filterQuality = if (!picture && scale >= 1f) FilterQuality.None else FilterQuality.Medium,
+                    )
+                }
             },
     )
 }

@@ -114,6 +114,9 @@ internal class EntryHandle(
      */
     val showsAtOnce: Boolean get() = list.departures.presenceOf(key) == Presence.Returning || swipe.acting
 
+    /** Opens the entry's menu once it may open, see [EntryActions.onMenu]. */
+    fun openMenu() = actions.onMenu { menu.expanded = true }
+
     /** Returns once the composition this handle was made in has left, at once if it has already. */
     suspend fun awaitLeft() {
         val _ = snapshotFlow { composed.value }.first { !it }

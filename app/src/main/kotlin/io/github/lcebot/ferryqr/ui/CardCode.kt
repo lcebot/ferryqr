@@ -244,7 +244,8 @@ internal fun CodeImage(
  * does. Without a [code], as before the create page has made one, nothing takes a tap, and with too
  * little room the slot shows nothing until there is a code to open. A [long] code, a barcode or a
  * PDF417, is shown level over the whole window. The taps on the code clip their ripple to [shape]
- * and are announced with [tapLabel].
+ * and are announced with [tapLabel]. [beforeOverlay] runs what opens the full-window view, for a
+ * page whose keyboard has to start down first, since the view is a window of its own.
  */
 @Composable
 internal fun CodeSlot(
@@ -256,19 +257,16 @@ internal fun CodeSlot(
     onChangeFormat: (() -> Unit)?,
     modifier: Modifier = Modifier,
     onTap: (() -> Unit)? = null,
+    beforeOverlay: (open: () -> Unit) -> Unit = { it() },
     content: @Composable (taps: Modifier, place: Modifier) -> Unit,
 ) {
     val haptics = rememberHaptics()
     val brighten by rememberAppSettings().fullBrightness.flow.collectAsStateWithLifecycle()
     var overlay by rememberSaveable { mutableStateOf(false) }
-    var source by remember { mutableStateOf<Rect?>(null) }
     val codePlace = remember { Place() }
     val buttonPlace = remember { Place() }
     val longPressLabel = stringResource(R.string.code_change_format)
-    fun open(from: Place) {
-        source = from.bounds()
-        overlay = true
-    }
+    fun open() = beforeOverlay { overlay = true }
     val taps = if (code == null) {
         Modifier
     } else {
@@ -277,7 +275,7 @@ internal fun CodeSlot(
             tapLabel = tapLabel,
             onTap = {
                 haptics.tap()
-                if (onTap != null) onTap() else open(codePlace)
+                if (onTap != null) onTap() else open()
             },
             onLongPress = onChangeFormat,
             longPressLabel = longPressLabel,
@@ -303,7 +301,7 @@ internal fun CodeSlot(
                 FullScreenButton(
                     onTap = {
                         haptics.tap()
-                        open(buttonPlace)
+                        open()
                     },
                     modifier = Modifier.onGloballyPositioned { buttonPlace.coordinates = it },
                 )
@@ -311,7 +309,12 @@ internal fun CodeSlot(
             SlotShows.CODE -> content(taps, Modifier.onGloballyPositioned { codePlace.coordinates = it })
         }
     }
-    if (overlay && code != null) CodeOverlay(code, brighten, source, onDismiss = { overlay = false }, long = long)
+    if (overlay && code != null) {
+        // What stands for the code on the page as it is asked: the code once it has room, else the
+        // button, which gives way to the code as a keyboard goes down behind the view.
+        val source = { codePlace.bounds() ?: buttonPlace.bounds() }
+        CodeOverlay(code, brighten, source, onDismiss = { overlay = false }, long = long)
+    }
 }
 
 /** The tonal button that stands in for a code with too little room, opening it over the whole window on [onTap]. */

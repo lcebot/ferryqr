@@ -103,12 +103,6 @@ import io.github.lcebot.ferryqr.history.HistoryDays
 import io.github.lcebot.ferryqr.history.HistoryEntry
 import java.time.LocalDate
 
-/** Space over the search field, which keeps it off the title row once the top bar has collapsed. */
-private val SEARCH_STRIP_TOP = 8.dp
-
-/** Space under the search field, between it and the content scrolling beneath the top bar. */
-private val SEARCH_STRIP_BOTTOM = 16.dp
-
 /**
  * The list's padding: the page's, with room at the sides, and at the bottom above whichever of the
  * navigation bar and the keyboard the search field opens reaches higher, so the last entries can be
@@ -229,7 +223,6 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
         search.open()
     }
 
-
     // Gives the undo session that holds the entry deleted, which a swipe that took the entry away
     // waits on to fly it back.
     fun delete(entry: HistoryEntry): Long {
@@ -248,8 +241,8 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
     val topFavorite = favorites.firstOrNull()?.text
     val actions = remember(shortcutsFull, topFavorite, namesFavorites, favoriting, messages, search) {
         EntryActions(
-            onOpen = { entry -> haptics.tap(); search.pick { vm.open(entry) } },
-            onMenu = search::leaveTyping,
+            onOpen = { entry -> haptics.tap(); search.afterKeyboard { vm.open(entry) } },
+            onMenu = search::afterKeyboard,
             onFavorite = { entry, on -> favoriting.request(entry.content, on) },
             namesFavorites = namesFavorites,
             onNameAndFavorite = { favoriting.requestNamed(it.content) },
@@ -306,7 +299,10 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
                         // button always shows. Its menu opens from the box around it, which anchors the menu.
                         Box {
                             var menu by remember { mutableStateOf(false) }
-                            IconButton(onClick = { haptics.tap(); menu = true }, shapes = IconButtonDefaults.shapes()) {
+                            IconButton(
+                                onClick = { haptics.tap(); search.afterKeyboard { menu = true } },
+                                shapes = IconButtonDefaults.shapes(),
+                            ) {
                                 Icon(painterResource(R.drawable.ic_more_vert), stringResource(R.string.entry_more))
                             }
                             HistoryMenu(

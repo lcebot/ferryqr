@@ -183,7 +183,9 @@ fun GeneratorScreen(onBack: () -> Unit) {
                 chips = {
                     FormatChips(state, edgeStart = if (sideBySide) 0.dp else PAGE_PADDING, edgeEnd = PAGE_PADDING, onMore = openPicker)
                 },
-                code = { GeneratorCodeArea(state, enlarge, onChangeFormat = openPicker) },
+                code = {
+                    GeneratorCodeArea(state, enlarge, onChangeFormat = openPicker, beforeOverlay = keyboardAway::putAway)
+                },
                 toolbar = { GeneratorToolbar(state, toolbarRoom, onSend, results::message) },
                 field = { lines ->
                     GeneratorField(
@@ -337,11 +339,17 @@ private fun FormatChips(state: GeneratorState, edgeStart: Dp, edgeEnd: Dp, onMor
  * The code made from the text, or why there is none, with the hint under it, in the slot a result
  * card's code takes too. A tap opens the code over the whole window, as large as the window lets it
  * be, and a long press offers another format through [onChangeFormat], as on a result card; with too
- * little room, as with the keyboard up, a button stands in for the code. [enlarge] is how the
- * settings show a long code.
+ * little room, as with the keyboard up, a button stands in for the code, and the view over the
+ * whole window opens once [beforeOverlay] lets it, as the keyboard starts down. [enlarge] is how
+ * the settings show a long code.
  */
 @Composable
-private fun GeneratorCodeArea(state: GeneratorState, enlarge: LongCodeEnlarge, onChangeFormat: () -> Unit) {
+private fun GeneratorCodeArea(
+    state: GeneratorState,
+    enlarge: LongCodeEnlarge,
+    onChangeFormat: () -> Unit,
+    beforeOverlay: (open: () -> Unit) -> Unit,
+) {
     val codeFade = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
     val codeShape = MaterialTheme.shapes.large
     val drawing = state.made?.drawing
@@ -379,6 +387,7 @@ private fun GeneratorCodeArea(state: GeneratorState, enlarge: LongCodeEnlarge, o
             tapLabel = stringResource(R.string.code_enlarge),
             onChangeFormat = onChangeFormat,
             modifier = Modifier.fillMaxSize(),
+            beforeOverlay = beforeOverlay,
         ) { taps, place ->
             Layout(
                 content = {

@@ -104,7 +104,7 @@ internal fun EntryRow(
             handle.shape,
             onClick = touch.unlessBusy { if (!reordering) actions.onOpen(entry) },
             onLongClick = when {
-                !reordering -> touch.unlessBusy { handle.menu.expanded = true }
+                !reordering -> touch.unlessBusy { handle.openMenu() }
                 held != null -> touch.unlessBusy { held.pickUp(touch, pressed = true) }
                 else -> null
             },
