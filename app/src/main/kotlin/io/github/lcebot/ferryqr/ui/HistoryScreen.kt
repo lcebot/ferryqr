@@ -357,7 +357,7 @@ fun HistoryScreen(vm: HistoryViewModel, onBack: () -> Unit) {
                                 pagePadding.value.calculateEndPadding(layoutDirection)
                         }
                     }
-                    val available = constraints.maxWidth - with(density) { (sides + 2 * LIST_SIDE).roundToPx() }
+                    val available = constraints.maxWidth - with(density) { (sides + LIST_SIDE * 2).roundToPx() }
                     // Read by the list as it is laid out, so the keyboard sliding and the top bar
                     // resizing move the list frame by frame without composing the page again.
                     val listPadding = remember(pagePadding, keyboardInsets, density) {
