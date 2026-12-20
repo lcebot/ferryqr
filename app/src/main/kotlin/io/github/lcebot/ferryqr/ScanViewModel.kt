@@ -90,13 +90,12 @@ data class Confirmation(
  * A code that may go straight to its app, which only an activity can start: the screen tries
  * [routing] on its way, and shows the card for [source] when no app takes the code, a source that is
  * tried when [routing] launches. [id] tells it from the codes routed before it, which the user may
- * have moved on from. [seenBefore] is when history last held the code before this scan, if it did.
+ * have moved on from.
  */
 class RouteEffect(
     val id: Long,
     val routing: Routing,
     val source: CardSource.Read,
-    val seenBefore: Long?,
 )
 
 /**
@@ -127,9 +126,6 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Messages about that card, for its sheet to show. */
     val cardMessages = cards.messages
-
-    /** That the code of that card was scanned before, as a note for the card. */
-    val seenBefore = cards.seenBefore
 
     /**
      * The confirmation on screen. Until it hands its code on, the phase stays [Phase.Scanning] and
@@ -371,7 +367,13 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
                 val routing = Dispatcher.plan(env, content, origin)
                 // The card shows only once the screen's try has failed, so content that is tried
                 // shows as tried, and the card is built for that already.
-                val source = CardSource.Read(content, origin, scannedAt, tried = routing.launches)
+                val source = CardSource.Read(
+                    content,
+                    origin,
+                    scannedAt,
+                    tried = routing.launches,
+                    seenBefore = seenBefore,
+                )
                 Triple(routing, source, CardFactory.build(env, source, routing))
             }
             if (id != lastRoute || _phase.value != Phase.Routing) return@launch
@@ -381,7 +383,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
             // Before the code is handed on, so the card's sheet tells of the copy first. Only text
             // that no app takes is copied, so the copy holds up no app.
             NewScans.copy(app, source, cards) { routing }
-            val effect = RouteEffect(id, routing, source, seenBefore)
+            val effect = RouteEffect(id, routing, source)
             if (inFront) {
                 handed = effect
                 _routes.send(effect)
@@ -411,7 +413,6 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         val source = effect.source.copy(tried = false)
         if (effect.source.tried) cards.show(source)
         move(Phase.Showing(source))
-        NewScans.noteSeenBefore(getApplication(), cards, source, effect.seenBefore)
     }
 
     /**
@@ -442,15 +443,13 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     /**
      * The screen tried [effect]. Where it [launched] an app, the scan went straight on to it, so a
      * code scanned before says so in a toast, as the scanner goes. Otherwise no app took the code,
-     * so its card shows, noting there that it was scanned before, unless the scanner has moved on
-     * from it.
+     * so its card shows, which notes that itself, unless the scanner has moved on from it.
      */
     fun tried(effect: RouteEffect, launched: Boolean) {
         if (launched) {
-            NewScans.toastSeenBefore(getApplication(), effect.seenBefore)
+            NewScans.toastSeenBefore(getApplication(), effect.source.seenBefore)
         } else if (isCurrent(effect)) {
             move(Phase.Showing(effect.source))
-            NewScans.noteSeenBefore(getApplication(), cards, effect.source, effect.seenBefore)
         }
     }
 

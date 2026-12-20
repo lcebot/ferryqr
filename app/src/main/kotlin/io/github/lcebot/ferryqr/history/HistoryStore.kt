@@ -232,8 +232,8 @@ class HistoryStore private constructor(private val context: Context) {
     /**
      * Reads the history [input] holds for importing and closes it, which changes nothing yet.
      * Entries other than favorites of a sensitive kind the settings do not keep are left out, as
-     * [record] leaves them out; telling which those are classifies every entry, so it runs off the
-     * main thread.
+     * [record] leaves them out, and a name that is no name of the user's own is dropped, as
+     * [rename] drops it; telling either classifies every entry, so it runs off the main thread.
      */
     suspend fun readImport(input: InputStream): ImportFile {
         val decoded = withContext(Dispatchers.IO) {
@@ -241,9 +241,11 @@ class HistoryStore private constructor(private val context: Context) {
         } ?: return ImportFile.Unreadable
         val settings = AppSettings.of(context)
         val taken = withContext(Dispatchers.Default) {
-            decoded.entries.filter { entry ->
+            decoded.entries.mapNotNull { entry ->
                 val kind = if (entry.favorite) null else entry.content.sensitiveKind
-                kind == null || settings.keeps(kind).value
+                if (kind != null && !settings.keeps(kind).value) return@mapNotNull null
+                val label = entry.label ?: return@mapNotNull entry
+                entry.copy(label = ownLabel(entry.content, label))
             }
         }
         return if (taken.isEmpty()) ImportFile.Empty else ImportFile.Ready(taken)
@@ -504,13 +506,19 @@ class HistoryStore private constructor(private val context: Context) {
 
     /**
      * [after], what a change made of [before], held to the limits every change keeps to: entries
-     * other than favorites past [MAX_ENTRIES] are dropped, and no more than [FavoriteShortcuts.MAX]
+     * other than favorites past [MAX_ENTRIES] are dropped, except those the change itself took out
+     * of the favorites, since one scanned long ago would otherwise vanish as it stops being a
+     * favorite; the next change trims them as any other. No more than [FavoriteShortcuts.MAX]
      * favorites are shortcuts. Past that, the shortcuts the change brought in, such as those an undo
      * puts back, stop being shortcuts, so those the user sees in the launcher stay; any still too
      * many give way in the order of the favorites, the last first.
      */
     private fun withinLimits(before: List<HistoryEntry>, after: List<HistoryEntry>): List<HistoryEntry> {
-        val dropped = after.filterNot { it.favorite }.drop(MAX_ENTRIES).toSet()
+        val others = after.filterNot { it.favorite }
+        val dropped = if (others.size <= MAX_ENTRIES) emptySet() else {
+            val unfavorited = before.filter { it.favorite }.mapTo(HashSet()) { it.key }
+            others.filterNot { it.key in unfavorited }.drop(MAX_ENTRIES).toSet()
+        }
         val limited = if (dropped.isEmpty()) after else after.filterNot { it in dropped }
         val shortcuts = favoritesOf(limited).filter { it.shortcut }
         if (shortcuts.size <= FavoriteShortcuts.MAX) return limited

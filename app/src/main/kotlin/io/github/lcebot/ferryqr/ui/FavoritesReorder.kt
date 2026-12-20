@@ -156,17 +156,19 @@ internal fun Modifier.dropZone(zone: DropZone<*, *>, at: DrawScope.() -> Rect?):
  * reach past that edge, the list scrolls toward them. Only the list's content moves: the held row
  * or tile stays under the finger, taking each scroll off its drag, the top bar keeps its size since
  * the scroll does not pass through it, and the list goes no further than the first or last favorite
- * plus [REORDER_EDGE]. It stops as the finger lifts. The list is drawn behind the navigation bar,
- * [bottomInset] tall, so its edge for scrolling is the top of the bar.
+ * plus [REORDER_EDGE]. It stops as the finger lifts. The list is drawn behind the navigation bar
+ * and the keyboard, as much of it as [covered] gives, so its edge for scrolling is the top of
+ * whichever reaches higher. That is read on each frame, so the page does not compose again as it
+ * changes.
  */
 @Composable
-internal fun ReorderAutoScroll(listState: LazyListState, session: FavoriteDragSession, bottomInset: Dp) {
+internal fun ReorderAutoScroll(listState: LazyListState, session: FavoriteDragSession, covered: () -> Dp) {
     val density = LocalDensity.current
     val edge = with(density) { REORDER_EDGE.toPx() }
     val fastest = with(density) { REORDER_SCROLL_SPEED.toPx() }
-    val barHeight = with(density) { bottomInset.toPx() }
+    val coveredNow by rememberUpdatedState(covered)
     val held = session.held
-    LaunchedEffect(held, session, edge, fastest, barHeight) {
+    LaunchedEffect(held, session, edge, fastest) {
         if (held == null) return@LaunchedEffect
         // The way the list has been scrolling, which it keeps up until the margin even once the
         // favorites no longer reach past the edge.
@@ -178,8 +180,8 @@ internal fun ReorderAutoScroll(listState: LazyListState, session: FavoriteDragSe
             val seconds = frames.elapsed(withFrameNanos { it }) / 1_000_000_000f
             val info = listState.layoutInfo
             // Offset 0 is the top of the visible list, just below the top bar; the bottom is where
-            // the navigation bar starts covering the list, which runs on behind it.
-            val bottom = info.viewportEndOffset - barHeight
+            // the navigation bar or the keyboard starts covering the list, which runs on behind it.
+            val bottom = info.viewportEndOffset - with(density) { coveredNow().toPx() }
             val reach = session.reach(info, bottom)
             if (reach == null) {
                 going = 0

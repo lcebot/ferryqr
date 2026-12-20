@@ -47,8 +47,8 @@ class CardHolder(
     private class Built(val request: Request, val basis: Basis, val card: ResultCard)
 
     /**
-     * Guards [requests], [builtFor], [_card], [_messages] and [_seenBefore] together, as [show] may
-     * be called off the main thread.
+     * Guards [requests], [builtFor], [_card] and [_messages] together, as [show] may be called off
+     * the main thread.
      */
     private val lock = Any()
     private val requests = MutableStateFlow(Request(null))
@@ -72,14 +72,6 @@ class CardHolder(
      * of them shows on the card of the next.
      */
     val messages: Flow<String> = _messages.receiveAsFlow()
-
-    private val _seenBefore = MutableStateFlow<String?>(null)
-
-    /**
-     * When the code of the source shown was scanned before, as a note for its card, or null when it
-     * was not or history has not said yet. It goes with its source, as the messages do.
-     */
-    val seenBefore: StateFlow<String?> = _seenBefore.asStateFlow()
 
     init {
         scope.launch {
@@ -147,13 +139,6 @@ class CardHolder(
         }
     }
 
-    /** Notes [note], that the code was scanned before, on the card for [source], unless another source is shown by now. */
-    fun noteSeenBefore(note: String, source: CardSource) {
-        synchronized(lock) {
-            if (source == requests.value.source) _seenBefore.value = note
-        }
-    }
-
     /**
      * Whether [next] is the card of the same scan as [shown], differing only in whether its app was
      * tried, as a code routed while the scanner was not in front turns untried; what was told about
@@ -164,6 +149,5 @@ class CardHolder(
 
     private fun forgetTold() {
         while (_messages.tryReceive().isSuccess) {}
-        _seenBefore.value = null
     }
 }

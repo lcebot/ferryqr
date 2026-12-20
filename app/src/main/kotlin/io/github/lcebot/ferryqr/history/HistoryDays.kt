@@ -3,6 +3,7 @@ package io.github.lcebot.ferryqr.history
 import android.content.Context
 import android.text.format.DateFormat
 import android.text.format.DateUtils
+import io.github.lcebot.ferryqr.R
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -36,4 +37,17 @@ object HistoryDays {
      */
     fun date(context: Context, time: Long, flags: Int = 0): String =
         DateUtils.formatDateTime(context, time, DateUtils.FORMAT_SHOW_DATE or flags)
+
+    /**
+     * That a code was scanned before, at [time], named by its day as the day headers name it, at the
+     * time of day in the phone's own 12 or 24 hour format.
+     */
+    fun scannedBefore(context: Context, time: Long): String {
+        val clock = this.time(context, time)
+        return when (name(of(time))) {
+            DayName.TODAY -> context.getString(R.string.scanned_before_today, clock)
+            DayName.YESTERDAY -> context.getString(R.string.scanned_before_yesterday, clock)
+            DayName.DATE -> context.getString(R.string.scanned_before_on, date(context, time), clock)
+        }
+    }
 }

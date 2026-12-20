@@ -89,7 +89,7 @@ data class ResultCard(
     @param:DrawableRes val icon: Int,
     val headline: String,
     val body: String?,
-    val notes: List<String>,
+    val notes: List<CardNote>,
     val actions: List<CardAction>,
     val image: Bitmap? = null,
     /** What [image] was drawn from when it is a code drawn from content, whose base is [image] itself. */
@@ -98,6 +98,12 @@ data class ResultCard(
     val exportable: Boolean = false,
     val sections: List<CardSection> = emptyList(),
 )
+
+/**
+ * A note on a card: a [warning] about what its actions do, or a plain fact about its content, as
+ * that its code was scanned before.
+ */
+data class CardNote(val text: String, val warning: Boolean = true)
 
 /**
  * What a card builder makes of content of its kind, which is all a card holds besides what the

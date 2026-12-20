@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.imeAnimationTarget
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -61,9 +60,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,8 +70,6 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -99,12 +94,6 @@ import io.github.lcebot.ferryqr.generate.CodeDrawing
 import io.github.lcebot.ferryqr.generate.CodeProblem
 import io.github.lcebot.ferryqr.generate.CodeType
 import io.github.lcebot.ferryqr.generate.Generated
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
-
-/** How long the format picker waits for the keyboard to start going down before it opens anyway. */
-private const val KEYBOARD_CLOSE_TIMEOUT_MS = 300L
 
 private val GAP = 12.dp
 
@@ -133,8 +122,9 @@ fun GeneratorScreen(onBack: () -> Unit) {
     val state = rememberGeneratorState(settings)
     val enlarge by settings.longCodeEnlarge.flow.collectAsStateWithLifecycle()
     var picking by remember { mutableStateOf(false) }
-    val openAfterKeyboard = rememberOpenAfterKeyboard()
-    val openPicker = { openAfterKeyboard { picking = true } }
+    // The picker is a sheet in a window of its own, so it rises as the keyboard goes down.
+    val keyboardAway = rememberKeyboardAway()
+    val openPicker = { keyboardAway.putAway { picking = true } }
 
     if (picking) {
         FormatPickerSheet(
@@ -227,39 +217,6 @@ fun GeneratorScreen(onBack: () -> Unit) {
                     .windowInsetsPadding(WindowInsets.ime)
                     .offset { IntOffset(0, -snackbarLift.intValue) },
             )
-        }
-    }
-}
-
-/**
- * Runs what it is given with the keyboard sent down first, as the format picker opens. The picker is
- * a sheet in a window of its own: opened over the keyboard, it would take focus from the page, and
- * the keyboard would leave without the page following it, so the code would jump to its new size.
- * Closed from the page while it still has focus, the keyboard goes down with the page settling as
- * usual, and the sheet rises as soon as the keyboard is on its way, so both move at once.
- */
-@Composable
-private fun rememberOpenAfterKeyboard(): (open: () -> Unit) -> Unit {
-    val keyboard = LocalSoftwareKeyboardController.current
-    val focus = LocalFocusManager.current
-    val ime = WindowInsets.ime
-    val imeTarget = WindowInsets.imeAnimationTarget
-    val density = LocalDensity.current
-    val scope = rememberCoroutineScope()
-    return remember<(() -> Unit) -> Unit>(keyboard, focus, ime, imeTarget, density, scope) {
-        { open ->
-            if (ime.getBottom(density) == 0) {
-                open()
-            } else {
-                focus.clearFocus()
-                keyboard?.hide()
-                scope.launch {
-                    val _ = withTimeoutOrNull(KEYBOARD_CLOSE_TIMEOUT_MS) {
-                        snapshotFlow { imeTarget.getBottom(density) }.first { it == 0 }
-                    }
-                    open()
-                }
-            }
         }
     }
 }

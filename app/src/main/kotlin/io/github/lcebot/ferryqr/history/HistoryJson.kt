@@ -41,11 +41,11 @@ internal object HistoryJson {
             try {
                 val o = array.getJSONObject(i)
                 HistoryEntry(
-                    text = o.getString("text"),
-                    format = o.optString("format"),
+                    text = checkNotNull(o.stringOrNull("text")),
+                    format = o.stringOrNull("format").orEmpty(),
                     time = o.getLong("time"),
                     favoritedAt = o.optLong("favoritedAt"),
-                    label = o.optString("label").ifEmpty { null },
+                    label = o.stringOrNull("label")?.ifEmpty { null },
                     // A shortcut may be marked by the time it was made one, which reads the same.
                     shortcut = o.optBoolean("shortcut") || o.optLong("shortcutAt") > 0L,
                     favoriteRank = o.optInt("favoriteRank"),
@@ -60,4 +60,10 @@ internal object HistoryJson {
             .distinctBy { it.key }
         return Decoded(entries, whole)
     }
+
+    /**
+     * The string at [key], or null where it is missing or JSON null, which [JSONObject.optString]
+     * would read as the text "null".
+     */
+    private fun JSONObject.stringOrNull(key: String): String? = if (isNull(key)) null else optString(key)
 }

@@ -94,7 +94,7 @@ object Cards {
         icon = kind.icon,
         headline = this.headline ?: headline,
         body = body,
-        notes = notes,
+        notes = notes.map(::CardNote),
         actions = actions,
         image = image,
         format = format,

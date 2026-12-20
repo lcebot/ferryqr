@@ -57,15 +57,10 @@ import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.dp
 import io.github.lcebot.ferryqr.R
 import io.github.lcebot.ferryqr.dispatch.CardAction
+import io.github.lcebot.ferryqr.dispatch.CardNote
 
 /** The space under each of a card's notes, which keeps the notes apart and the actions clear of them. */
 private val NOTE_GAP = 12.dp
-
-/**
- * A note on a card: a [warning] about what its actions do, or a plain fact about its content, as
- * that its code was scanned before.
- */
-internal data class CardNote(val text: String, val warning: Boolean)
 
 /**
  * The card's notes, each with [NOTE_GAP] under it, so the gap above the card's actions comes and

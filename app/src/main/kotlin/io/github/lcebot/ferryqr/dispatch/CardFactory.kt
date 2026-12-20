@@ -3,6 +3,7 @@ package io.github.lcebot.ferryqr.dispatch
 import android.content.Context
 import android.graphics.Bitmap
 import io.github.lcebot.ferryqr.generate.CodeDrawings
+import io.github.lcebot.ferryqr.history.HistoryDays
 import kotlin.coroutines.cancellation.CancellationException
 
 /** What a result card is built for, the same on every screen that shows one. */
@@ -13,12 +14,16 @@ sealed interface CardSource {
      * sources for the same scan are equal. [tried] content was handed to [Dispatcher.autoLaunch] by
      * the scanner before its card showed, and no app took it, which the card says for content only
      * apps take; content shown again, as from history or an image shared to FerryQR, was never tried.
+     * [seenBefore] is when history last held the content before a new scan, which the card notes
+     * among its own notes, so the card opens with it and a card built again for another language
+     * names it again.
      */
     data class Read(
         val content: ReadContent,
         val origin: Origin,
         val scannedAt: Long,
         val tried: Boolean = false,
+        val seenBefore: Long? = null,
     ) : CardSource
 
     /** A mini program code located but not read, shown as [crop], from [origin]. */
@@ -48,12 +53,17 @@ object CardFactory {
     fun build(env: FerryEnv, source: CardSource.Read, routing: Routing): ResultCard =
         safely(env.context, source) { read(env, source, routing) }
 
-    private inline fun safely(context: Context, source: CardSource, card: () -> ResultCard): ResultCard = try {
-        card()
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        plain(context, source)
+    private inline fun safely(context: Context, source: CardSource, card: () -> ResultCard): ResultCard {
+        val built = try {
+            card()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            plain(context, source)
+        }
+        val seen = (source as? CardSource.Read)?.seenBefore ?: return built
+        // A fact about the content rather than a warning, so it follows the warnings.
+        return built.copy(notes = built.notes + CardNote(HistoryDays.scannedBefore(context, seen), warning = false))
     }
 
     private fun read(env: FerryEnv, source: CardSource.Read, routing: Routing): ResultCard {

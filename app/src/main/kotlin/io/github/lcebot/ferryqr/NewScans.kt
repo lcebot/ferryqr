@@ -1,13 +1,11 @@
 package io.github.lcebot.ferryqr
 
 import android.app.Application
-import android.content.Context
 import android.widget.Toast
 import io.github.lcebot.ferryqr.content.TextPayload
 import io.github.lcebot.ferryqr.dispatch.CardSource
 import io.github.lcebot.ferryqr.dispatch.Launch
 import io.github.lcebot.ferryqr.dispatch.Routing
-import io.github.lcebot.ferryqr.history.DayName
 import io.github.lcebot.ferryqr.history.HistoryDays
 
 /**
@@ -35,34 +33,11 @@ internal object NewScans {
     }
 
     /**
-     * Notes on the card for [source] that its code was scanned before, at [time], the time history
-     * gave as it recorded this scan, or nothing when it was not. It is a fact about the content
-     * rather than news of something done, so it stays on the card among its notes instead of passing
-     * in a message.
-     */
-    fun noteSeenBefore(app: Application, cards: CardHolder, source: CardSource.Read, time: Long?) {
-        if (time != null) cards.noteSeenBefore(seenBefore(app, time), source)
-    }
-
-    /**
-     * Tells that the code was scanned before, at [time], as [noteSeenBefore] notes it, for a scan
-     * that went straight on to another app and has no card. The toast goes through the application, since that app covers
-     * or closes the screen the scan was made on.
+     * Tells that the code was scanned before, at [time], as its card notes it, for a scan that went
+     * straight on to another app and has no card. The toast goes through the application, since
+     * that app covers or closes the screen the scan was made on.
      */
     fun toastSeenBefore(app: Application, time: Long?) {
-        if (time != null) Toast.makeText(app, seenBefore(app, time), Toast.LENGTH_SHORT).show()
-    }
-
-    /**
-     * That a code was scanned before, at [time], named by its day as history's day headers name it,
-     * at the time of day in the phone's own 12 or 24 hour format.
-     */
-    private fun seenBefore(context: Context, time: Long): String {
-        val clock = HistoryDays.time(context, time)
-        return when (HistoryDays.name(HistoryDays.of(time))) {
-            DayName.TODAY -> context.getString(R.string.scanned_before_today, clock)
-            DayName.YESTERDAY -> context.getString(R.string.scanned_before_yesterday, clock)
-            DayName.DATE -> context.getString(R.string.scanned_before_on, HistoryDays.date(context, time), clock)
-        }
+        if (time != null) Toast.makeText(app, HistoryDays.scannedBefore(app, time), Toast.LENGTH_SHORT).show()
     }
 }

@@ -128,6 +128,9 @@ class ImageScanViewModel(app: Application) : AndroidViewModel(app) {
      */
     private var scanned = false
 
+    /** When history last held the code [recorded] before this image's scan, for its card to note. */
+    private var seenBefore: Long? = null
+
     /** When the image was read, which dates its codes as the time of a scan dates a code read by the camera. */
     private var scannedAt = 0L
 
@@ -151,9 +154,6 @@ class ImageScanViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Messages about that card, for the sheet to show. */
     val cardMessages: Flow<String> = cards.messages
-
-    /** That the code of that card was scanned before, as a note for the card. */
-    val seenBefore: StateFlow<String?> = cards.seenBefore
 
     /** The image is read once per activity, so an activity made again shows the same result. */
     fun load(uri: Uri) {
@@ -180,38 +180,44 @@ class ImageScanViewModel(app: Application) : AndroidViewModel(app) {
     fun show(scan: ImageScan.Read, index: Int?) {
         val code = index?.let { scan.codes[it] }
         val content = code?.code?.content
+        val fresh = code != null && content != recorded
+        val first = fresh && content != null && !scanned
+        if (fresh) {
+            recorded = content
+            seenBefore = content?.let(::record)
+        }
         val source = when {
-            content != null -> CardSource.Read(content, Origin.IMAGE, scannedAt)
+            content != null -> CardSource.Read(content, Origin.IMAGE, scannedAt, seenBefore = seenBefore)
             code != null -> code.crop?.let { CardSource.LocatedMini(it, Origin.IMAGE) }
             else -> scan.miniCrop?.let { CardSource.LocatedMini(it, Origin.IMAGE) }
         }
         cards.show(source, keep = true)
-        if (code != null && content != recorded) {
-            recorded = content
-            if (source is CardSource.Read) record(source)
-        }
+        if (first && source is CardSource.Read) copy(source)
     }
 
     /**
-     * Records the content of [source] once its card is asked for, so what a new scan tells of it, a
-     * copy made of it and when it was scanned before, is told on the card it belongs to.
+     * Records [content] as its card is asked for, and returns when history last held it before, only
+     * for the image's first code: that is the new scan the image brings, and switching to another
+     * code records it as opening it would.
      */
-    private fun record(source: CardSource.Read) {
-        val content = source.content
-        if (scanned) {
-            history.record(content)
-            return
-        }
+    private fun record(content: ReadContent): Long? {
+        val seen = history.record(content)
+        if (scanned) return null
         scanned = true
+        return seen
+    }
+
+    /**
+     * Copies the content of [source], the image's first code, where the settings ask for it. The
+     * sheet never hands a code straight on, so its routing is worked out only for the copy, as the
+     * card works it out.
+     */
+    private fun copy(source: CardSource.Read) {
         val app = getApplication<Application>()
-        val seenBefore = history.record(content)
-        // The sheet never hands a code straight on, so its routing is worked out only for the copy,
-        // as the card works it out, and the code scanned before is always noted on its card.
         viewModelScope.launch {
             NewScans.copy(app, source, cards) {
-                withContext(Dispatchers.Default) { Dispatcher.plan(FerryEnv(app), content, source.origin) }
+                withContext(Dispatchers.Default) { Dispatcher.plan(FerryEnv(app), source.content, source.origin) }
             }
-            NewScans.noteSeenBefore(app, cards, source, seenBefore)
         }
     }
 }
