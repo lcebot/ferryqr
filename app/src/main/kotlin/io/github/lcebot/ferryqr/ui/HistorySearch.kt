@@ -201,7 +201,7 @@ internal fun SearchStrip(search: HistorySearch, visible: Boolean, collapsed: () 
  * The search field: Material's search bar input field, whose container [modifier] draws, with a
  * button that clears [query] while it holds text. It takes the focus and opens the keyboard as it
  * comes while [takeFocus], then says so through [onFocused]. The keyboard's search key only puts the
- * keyboard away, since the list follows the query as it is typed.
+ * keyboard away, and the focus follows it, since the list follows the query as it is typed.
  */
 @Composable
 private fun HistorySearchField(

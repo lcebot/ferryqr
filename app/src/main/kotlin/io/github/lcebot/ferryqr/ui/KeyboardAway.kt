@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imeAnimationTarget
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -18,10 +19,14 @@ import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.SoftwareKeyboardController
+import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.unit.Density
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -33,10 +38,19 @@ private const val LEAVING_TIMEOUT_MS = 300L
 private const val DOWN_TIMEOUT_MS = 1000L
 
 /**
+ * How long a keyboard has to stay down before a field lets its focus go for it, longer than one asked
+ * back as it lands, or taking the place of another, needs to start coming up.
+ */
+private const val SETTLED_MS = 150L
+
+/**
  * Puts the soft keyboard away without cutting its slide short. A Compose text field letting its
  * focus go asks the keyboard to restart its input, which cuts the keyboard off as it slides down, so
  * the keyboard is hidden while the field keeps its focus, and the focus goes only once the keyboard
  * is down. Every page puts its keyboard away through this, so none lets the focus go first.
+ *
+ * A keyboard the user puts away, with the back gesture or the keyboard's own button, takes the focus
+ * with it the same way once it is down, so no cursor is left blinking in a field nobody is typing in.
  */
 @Stable
 internal class KeyboardAway(
@@ -44,10 +58,14 @@ internal class KeyboardAway(
     private val focus: FocusManager,
     private val ime: WindowInsets,
     private val imeTarget: WindowInsets,
+    private val window: WindowInfo,
     private val density: Density,
     private val scope: CoroutineScope,
 ) {
     private var going: Job? = null
+
+    /** The focus about to go with a keyboard that has just come down. */
+    private var settling: Job? = null
 
     /** Whether the keyboard is on its way down with the focus held until it is. */
     var waiting by mutableStateOf(false)
@@ -87,7 +105,28 @@ internal class KeyboardAway(
     fun cancel() {
         going?.cancel()
         going = null
+        settling?.cancel()
+        settling = null
         waiting = false
+    }
+
+    /**
+     * Lets the focus go each time the keyboard has come down and stays there, however it was put
+     * away. A keyboard also leaves with a window that another app or a window over it takes the place
+     * of; the field keeps its focus then, so typing goes on where it was once the window is back.
+     */
+    suspend fun releaseFocusWhenDown() {
+        snapshotFlow { ime.getBottom(density) == 0 }.drop(1).collect { down ->
+            settling?.cancel()
+            settling = if (down) {
+                scope.launch {
+                    delay(SETTLED_MS)
+                    if (window.isWindowFocused) focus.clearFocus()
+                }
+            } else {
+                null
+            }
+        }
     }
 }
 
@@ -97,9 +136,12 @@ internal fun rememberKeyboardAway(): KeyboardAway {
     val focus = LocalFocusManager.current
     val ime = WindowInsets.ime
     val imeTarget = WindowInsets.imeAnimationTarget
+    val window = LocalWindowInfo.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
-    return remember(keyboard, focus, ime, imeTarget, density, scope) {
-        KeyboardAway(keyboard, focus, ime, imeTarget, density, scope)
+    val away = remember(keyboard, focus, ime, imeTarget, window, density, scope) {
+        KeyboardAway(keyboard, focus, ime, imeTarget, window, density, scope)
     }
+    LaunchedEffect(away) { away.releaseFocusWhenDown() }
+    return away
 }
