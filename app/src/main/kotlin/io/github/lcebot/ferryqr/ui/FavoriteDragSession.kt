@@ -409,6 +409,12 @@ internal class FavoriteGrip(
         private set
 
     /**
+     * Whether the favorite the grip holds is being dragged rather than only held by a long press,
+     * which may just open its menu. One the list's mode ended under is not in hand.
+     */
+    val dragging: Boolean get() = holding && session.isHeld(key) && (!pressed || session.moved)
+
+    /**
      * Picks the favorite up by [touch], [pressed] by a long press or else dragged by its handle, held
      * where the finger on its row or tile is, turning the touch into a drag, or says it is refused, as
      * [FavoriteDragSession.canPickUp] tells for the touch and [FavoriteDragSession.pickUp] tells. It
@@ -476,15 +482,17 @@ internal fun rememberFavoriteGrip(
  * last one lifts or the gesture is cut off, as when the mode it started in ends under the finger or
  * the row or tile leaves, and what the grip holds is always set down then. Only the grip that
  * picked the favorite up moves it, so a second finger on another favorite while one is held takes
- * nothing over. [onDragged] runs as the favorite starts being dragged rather than only held. The
- * clickable alone recognises the long press, so its haptic plays once and the release after it
- * never lands as a tap; this only follows the finger from there.
+ * nothing over. [onDragged] runs as the favorite starts being dragged rather than only held, and a
+ * dragged one is felt as the finger lets it go. The clickable alone recognises the long press, so
+ * its haptic plays once and the release after it never lands as a tap; this only follows the finger
+ * from there.
  */
 @Composable
 internal fun Modifier.favoriteHold(grip: FavoriteGrip?, onDragged: () -> Unit = {}): Modifier {
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val dragged by rememberUpdatedState(onDragged)
-    return pointerInput(grip, rtl) {
+    val haptics = rememberHaptics()
+    return pointerInput(grip, rtl, haptics) {
         if (grip == null) return@pointerInput
         // Places are laid out from the right in a right-to-left layout, so the finger is too.
         fun mirrored(at: Offset) = if (rtl) Offset(size.width - at.x, at.y) else at
@@ -509,6 +517,7 @@ internal fun Modifier.favoriteHold(grip: FavoriteGrip?, onDragged: () -> Unit = 
                         if (grip.drag(if (rtl) Offset(-amount.x, amount.y) else amount, slop)) dragged()
                     }
                 }
+                if (grip.dragging) haptics.release()
             } finally {
                 // Also as the gesture is cut off, so nothing picked up outlives its finger.
                 grip.letGo()
@@ -527,15 +536,16 @@ private val HOLD_SLOP = 16.dp
 
 /**
  * Picks the favorite of [grip] up by [touch], its row's, as a drag on the row's handle starts, at
- * once rather than after a long press, playing the light step a drag past a place plays; the row's
- * [favoriteHold] moves it from there. With no [grip], nothing is picked up here.
+ * once rather than after a long press, felt as a slider picked up is, apart from the light step of
+ * each place it then passes; the row's [favoriteHold] moves it from there. With no [grip], nothing
+ * is picked up here.
  */
 @Composable
 internal fun Modifier.favoriteHandle(grip: FavoriteGrip?, touch: PageTouch): Modifier {
     val haptics = rememberHaptics()
     return pointerInput(grip, touch) {
         if (grip == null) return@pointerInput
-        detectDragGestures(onDragStart = { if (grip.pickUp(touch, pressed = false)) haptics.step() }) { change, _ ->
+        detectDragGestures(onDragStart = { if (grip.pickUp(touch, pressed = false)) haptics.grab() }) { change, _ ->
             // A drag on the handle is the handle's whether it picked the favorite up or was refused,
             // so neither the list's scroll nor the row's swipe takes it.
             change.consume()

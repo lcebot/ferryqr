@@ -35,10 +35,10 @@ class Haptics(private val feedback: HapticFeedback) {
     /** A drag crossed the point where letting go acts, either way, as a notification swiped feels the same both ways. */
     fun threshold() = feedback.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
 
-    /** A slider picked up, as a drag that has crossed the point where it takes hold. */
+    /** A slider or a favorite's handle picked up, as a drag that has crossed the point where it takes hold. */
     fun grab() = feedback.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
 
-    /** A slider let go. */
+    /** A slider or a dragged favorite let go. */
     fun release() = feedback.performHapticFeedback(HapticFeedbackType.GestureEnd)
 }
 
