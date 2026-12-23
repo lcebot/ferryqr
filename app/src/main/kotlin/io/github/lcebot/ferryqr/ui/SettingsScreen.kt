@@ -44,12 +44,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
@@ -308,6 +310,7 @@ private fun FavoriteSettings() {
                         SliderState(value = rows.toFloat(), steps = last - first - 1, trackRange = first.toFloat()..last.toFloat())
                     }
                     val interactions = remember { MutableInteractionSource() }
+                    SliderGrabHaptics(interactions, haptics)
                     Slider(
                         state = slider,
                         onValueChange = { value ->
@@ -329,12 +332,22 @@ private fun FavoriteSettings() {
                                             .padding(VALUE_INDICATOR_PADDING),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        Text(
-                                            rows.toString(),
-                                            style = MaterialTheme.typography.labelLarge.withTabularFigures(),
-                                            color = MaterialTheme.colorScheme.inverseOnSurface,
-                                            textAlign = TextAlign.Center,
-                                        )
+                                        // Every count is laid out and only the current one drawn, so the
+                                        // pill is always as wide as the widest. The label is a popup, and
+                                        // one that changes size as it moves is carried over by the window
+                                        // with a slide that no other step gets. The slider's state
+                                        // description already speaks the count, so the pill says nothing.
+                                        AppSettings.FOLDED_ROWS.forEach { count ->
+                                            Text(
+                                                count.toString(),
+                                                style = MaterialTheme.typography.labelLarge.withTabularFigures(),
+                                                color = MaterialTheme.colorScheme.inverseOnSurface,
+                                                textAlign = TextAlign.Center,
+                                                modifier = Modifier
+                                                    .alpha(if (count == rows) 1f else 0f)
+                                                    .clearAndSetSemantics {},
+                                            )
+                                        }
                                     }
                                 },
                                 interactionSource = interactions,
