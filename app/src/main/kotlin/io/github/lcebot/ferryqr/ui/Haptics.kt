@@ -2,7 +2,6 @@ package io.github.lcebot.ferryqr.ui
 
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.InteractionSource
-import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
@@ -50,30 +49,20 @@ fun rememberHaptics(): Haptics {
 }
 
 /**
- * The grab and the release of a slider, from its [interactions], one of each for every gesture. A
- * finger on the slider arrives as a press, and one that goes on to drag cancels that press around
- * the start of the drag, so a cancelled press is no release: the drag's own end is, and a press that
- * scrolling the page takes over ends unfelt. The feedback for each step is the caller's, in its
- * value change.
+ * The grab and the release of a slider, from its [interactions]. The grab is the start of a drag
+ * rather than the press: a finger that lands on the slider to scroll the page presses it too, and a
+ * tap moves the handle only as the finger lifts, which its step says already. A press ends as its
+ * drag starts, so it does not tell when the slider is let go either. A drag taken away, as by the
+ * system's back gesture, was not let go and ends unfelt. The feedback for each step is the caller's,
+ * in its value change.
  */
 @Composable
 internal fun SliderGrabHaptics(interactions: InteractionSource, haptics: Haptics) {
     LaunchedEffect(interactions, haptics) {
-        var held = false
         interactions.interactions.collect { interaction ->
             when (interaction) {
-                is PressInteraction.Press -> {
-                    haptics.grab()
-                    held = true
-                }
-                is DragInteraction.Start -> {
-                    if (!held) haptics.grab()
-                    held = true
-                }
-                is PressInteraction.Release, is DragInteraction.Stop, is DragInteraction.Cancel -> {
-                    if (held) haptics.release()
-                    held = false
-                }
+                is DragInteraction.Start -> haptics.grab()
+                is DragInteraction.Stop -> haptics.release()
             }
         }
     }
