@@ -6,7 +6,6 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ContentTransform
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandHorizontally
@@ -316,6 +315,7 @@ internal fun SendMenu(apps: List<SendApp>, enabled: Boolean, onSend: (SendApp) -
             IconButton(
                 onClick = { haptics.tap(); open = true },
                 enabled = enabled,
+                colors = fading(IconButtonDefaults.iconButtonColors(), enabled),
                 shapes = IconButtonDefaults.shapes(),
             ) {
                 Icon(painterResource(R.drawable.ic_more_vert), stringResource(R.string.entry_more))
@@ -368,16 +368,13 @@ internal fun AppMenu(
  * Hands the text to another app through [onSend], shown by that app's own icon, which a disabled
  * app, or one that waits for the module, dims once. A glyph drawn in the content colour is dimmed
  * by the button's colours: the disabled one, or for an app that waits for the module, whose button
- * stays enabled so a tap can say why, a content colour as dim as that. A full-colour glyph takes no colour, so it is dimmed by its alpha instead.
+ * stays enabled so a tap can say why, a content colour as dim as that. A full-colour glyph takes no
+ * colour, so it is dimmed by its alpha instead, on the spring the colours fade on.
  */
 @Composable
 internal fun AppButton(app: SendApp, enabled: Boolean, onSend: (SendApp) -> Unit) {
     val content = LocalContentColor.current
-    val color by animateColorAsState(
-        if (app.looksEnabled) content else content.copy(alpha = DISABLED_ALPHA),
-        MaterialTheme.motionScheme.fastEffectsSpec(),
-        label = "app-button-color",
-    )
+    val color = if (app.looksEnabled) content else content.copy(alpha = DISABLED_ALPHA)
     val imageAlpha by animateFloatAsState(
         if (enabled && app.looksEnabled) 1f else DISABLED_ALPHA,
         MaterialTheme.motionScheme.fastEffectsSpec(),
@@ -392,7 +389,7 @@ internal fun AppButton(app: SendApp, enabled: Boolean, onSend: (SendApp) -> Unit
             // The disabled colour takes the alpha of the tokens whatever the content colour's own,
             // so the glyph of an app that waits for the module is not dimmed again once the button
             // is disabled too.
-            colors = IconButtonDefaults.iconButtonColors(contentColor = color),
+            colors = fading(IconButtonDefaults.iconButtonColors(contentColor = color), enabled),
             modifier = Modifier.semantics { contentDescription = description },
         ) {
             ActionIcon(app.action, Modifier.size(24.dp), fullColor = Modifier.graphicsLayer { alpha = imageAlpha })

@@ -482,9 +482,12 @@ private fun GeneratorToolbar(
                     drawing?.text.orEmpty(),
                     drawing?.type?.format?.name.orEmpty(),
                     enabled = drawing != null,
-                    colors = IconButtonDefaults.iconToggleButtonColors(
-                        checkedContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                        checkedContentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                    colors = fading(
+                        IconButtonDefaults.iconToggleButtonColors(
+                            checkedContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                            checkedContentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                        ),
+                        enabled = drawing != null,
                     ),
                 )
             }

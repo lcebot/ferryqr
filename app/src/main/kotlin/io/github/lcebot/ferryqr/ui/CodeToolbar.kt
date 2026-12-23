@@ -114,10 +114,12 @@ fun CodeToolbar(
     ) {
         HorizontalFloatingToolbar(expanded = true) {
             favorite?.invoke()
+            val colors = fading(IconButtonDefaults.iconButtonColors(), enabled = code != null)
             Labeled(R.string.code_save) {
                 IconButton(
                     onClick = { export(CodeExport::save, R.string.code_saved, R.string.code_save_failed) },
                     enabled = code != null,
+                    colors = colors,
                     shapes = IconButtonDefaults.shapes(),
                 ) {
                     Icon(painterResource(R.drawable.ic_download), stringResource(R.string.code_save), Modifier.size(SAVE_ICON))
@@ -130,6 +132,7 @@ fun CodeToolbar(
                         export(CodeExport::copy, done, R.string.code_copy_failed)
                     },
                     enabled = code != null,
+                    colors = colors,
                     shapes = IconButtonDefaults.shapes(),
                 ) {
                     Icon(painterResource(R.drawable.ic_content_copy_small), stringResource(R.string.code_copy), Modifier.size(COPY_ICON))
