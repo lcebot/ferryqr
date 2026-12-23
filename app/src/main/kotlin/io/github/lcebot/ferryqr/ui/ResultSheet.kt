@@ -14,9 +14,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -72,12 +70,9 @@ fun ResultSheet(
 ) {
     CardSheet(onClosed = onClosed, messages = messages) { onAction, onMessage, onClose ->
         if (closing) LaunchedEffect(Unit) { onClose() }
-        ResultCardContent(
-            card = card,
-            onAction = onAction,
-            onMessage = onMessage,
-            modifier = Modifier.verticalScroll(rememberScrollState()),
-        )
+        SheetColumn {
+            ResultCardContent(card = card, onAction = onAction, onMessage = onMessage)
+        }
     }
 }
 
@@ -108,7 +103,6 @@ fun ResultCardContent(
     card: ResultCard,
     onAction: (CardAction) -> Unit,
     onMessage: (Int) -> Unit,
-    modifier: Modifier = Modifier,
     above: Dp = 0.dp,
 ) {
     val original = remember(card.format) { CodeType.ofReaderName(card.format) }
@@ -137,7 +131,7 @@ fun ResultCardContent(
     // margin.
     val reserve = SHEET_HANDLE + above + with(LocalDensity.current) { kindHeight.toDp() } + CARD_GAP + CARD_MARGIN
     Column(
-        modifier = modifier
+        modifier = Modifier
             .padding(horizontal = CARD_MARGIN)
             .padding(bottom = CARD_MARGIN)
             .fillMaxWidth(),

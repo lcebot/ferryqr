@@ -138,31 +138,33 @@ fun FormatPickerSheet(
             style = MaterialTheme.typography.titleLarge,
             modifier = Modifier.padding(horizontal = 24.dp),
         )
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(2),
-            modifier = Modifier.selectableGroup(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
-            horizontalArrangement = Arrangement.spacedBy(TILE_GAP),
-            verticalArrangement = Arrangement.spacedBy(TILE_GAP),
-        ) {
-            CodeFamily.entries.forEach { family ->
-                item(key = "family:$family", span = { GridItemSpan(maxLineSpan) }) {
-                    // The grid adds its gap under the header, so the header keeps that much less of
-                    // its own, and its tiles sit as far below it as a list's rows below theirs.
-                    SectionHeader(stringResource(family.label), top = 12.dp, bottom = SECTION_GAP - TILE_GAP)
-                }
-                items(CodeType.entries.filter { it.family == family }, key = { it.name }) { type ->
-                    FormatTile(
-                        type = type,
-                        option = options[type],
-                        selected = type == selected,
-                        original = type == original,
-                        onClick = {
-                            haptics.step()
-                            onPick(type)
-                            closer.close(Unit)
-                        },
-                    )
+        BringIntoSight {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(2),
+                modifier = Modifier.runOn().selectableGroup(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp + SHEET_RUN_ON),
+                horizontalArrangement = Arrangement.spacedBy(TILE_GAP),
+                verticalArrangement = Arrangement.spacedBy(TILE_GAP),
+            ) {
+                CodeFamily.entries.forEach { family ->
+                    item(key = "family:$family", span = { GridItemSpan(maxLineSpan) }) {
+                        // The grid adds its gap under the header, so the header keeps that much less of
+                        // its own, and its tiles sit as far below it as a list's rows below theirs.
+                        SectionHeader(stringResource(family.label), top = 12.dp, bottom = SECTION_GAP - TILE_GAP)
+                    }
+                    items(CodeType.entries.filter { it.family == family }, key = { it.name }) { type ->
+                        FormatTile(
+                            type = type,
+                            option = options[type],
+                            selected = type == selected,
+                            original = type == original,
+                            onClick = {
+                                haptics.step()
+                                onPick(type)
+                                closer.close(Unit)
+                            },
+                        )
+                    }
                 }
             }
         }

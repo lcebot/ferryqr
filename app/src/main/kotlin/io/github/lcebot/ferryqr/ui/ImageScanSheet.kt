@@ -19,8 +19,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -168,14 +166,10 @@ private fun Reading() {
 @Composable
 private fun SheetMessage(@DrawableRes icon: Int, @StringRes title: Int, @StringRes body: Int, onClose: () -> Unit) {
     val haptics = rememberHaptics()
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 32.dp)
-            .padding(top = 8.dp, bottom = 24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+    SheetColumn(
+        padding = PaddingValues(start = 32.dp, end = 32.dp, top = 8.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(
             modifier = Modifier
@@ -224,10 +218,7 @@ private fun CodesFound(
     // Measured, so an enlarged code leaves room for the chooser and its gap above the card.
     var chooserHeight by remember { mutableIntStateOf(0) }
     val above = if (read.codes.size > 1) with(LocalDensity.current) { chooserHeight.toDp() } + CHOOSER_GAP else 0.dp
-    Column(
-        modifier = Modifier.verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(CHOOSER_GAP),
-    ) {
+    SheetColumn(verticalArrangement = Arrangement.spacedBy(CHOOSER_GAP)) {
         if (read.codes.size > 1) {
             CodeChooser(read.codes, selected, Modifier.onSizeChanged { chooserHeight = it.height }) { picked ->
                 if (picked != selected) haptics.step()
@@ -241,26 +232,22 @@ private fun CodesFound(
 /** A probable mini program code, the only thing found in the image, offered to WeChat. */
 @Composable
 private fun MiniFound(card: ResultCard, onAction: (CardAction) -> Unit, onMessage: (Int) -> Unit) {
-    CardCrossfade(
-        card = card,
-        onAction = onAction,
-        onMessage = onMessage,
-        cardModifier = Modifier.verticalScroll(rememberScrollState()),
-    )
+    SheetColumn {
+        CardCrossfade(card = card, onAction = onAction, onMessage = onMessage)
+    }
 }
 
 /**
- * [card] with [cardModifier], leaving room for [above] when its code is enlarged, crossfading into
- * the next one while the sheet resizes to it. Keyed on the code, so a card built again as an app
- * becomes ready updates in place and keeps what was done on it, while another code crossfades in.
- * The card shown stays until the next one is ready.
+ * [card], leaving room for [above] when its code is enlarged, crossfading into the next one while
+ * the sheet resizes to it. Keyed on the code, so a card built again as an app becomes ready updates
+ * in place and keeps what was done on it, while another code crossfades in. The card shown stays
+ * until the next one is ready.
  */
 @Composable
 private fun CardCrossfade(
     card: ResultCard,
     onAction: (CardAction) -> Unit,
     onMessage: (Int) -> Unit,
-    cardModifier: Modifier = Modifier,
     above: Dp = 0.dp,
 ) {
     val fade = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
@@ -271,13 +258,7 @@ private fun CardCrossfade(
         transitionSpec = { crossfadeResizing(fade, resize) },
         label = "image-card",
     ) { shown ->
-        ResultCardContent(
-            card = shown,
-            onAction = onAction,
-            onMessage = onMessage,
-            modifier = cardModifier,
-            above = above,
-        )
+        ResultCardContent(card = shown, onAction = onAction, onMessage = onMessage, above = above)
     }
 }
 
