@@ -34,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -113,6 +114,10 @@ fun PickOverlay(
         Modifier
             .fillMaxSize()
             .graphicsLayer {
+                // Scaled as one picture, or the lines of text would jump against each other, each
+                // rounded to a whole pixel at every scale. Dimmed it would be one anyway, but the
+                // dimming can end before the scale has settled.
+                compositingStrategy = CompositingStrategy.Offscreen
                 alpha = opacity()
                 scaleX = 1f - shrink.value * 0.08f
                 scaleY = 1f - shrink.value * 0.08f

@@ -22,6 +22,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
@@ -59,7 +61,9 @@ internal fun SectionHeader(text: String, modifier: Modifier = Modifier, top: Dp 
         text,
         style = MaterialTheme.typography.titleSmall,
         color = MaterialTheme.colorScheme.primary,
-        modifier = modifier.padding(start = LIST_TEXT_INSET, end = LIST_TEXT_INSET, top = top, bottom = bottom),
+        modifier = modifier
+            .padding(start = LIST_TEXT_INSET, end = LIST_TEXT_INSET, top = top, bottom = bottom)
+            .semantics { heading() },
     )
 }
 
@@ -91,7 +95,12 @@ internal fun SectionHeader(text: String, modifier: Modifier = Modifier, actions:
             .padding(start = LIST_TEXT_INSET, top = SECTION_TOP, bottom = SECTION_GAP),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(text, style = title, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
+        Text(
+            text,
+            style = title,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.weight(1f).semantics { heading() },
+        )
         val line = with(LocalDensity.current) { title.lineHeight.roundToPx() }
         Row(
             modifier = Modifier.layout { measurable, constraints ->
